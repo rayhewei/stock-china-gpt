@@ -1,0 +1,143 @@
+"""Evaluate close-time signals against a common exchange calendar."""
+from pathlib import Path
+import json, sys
+from datetime import datetime, timedelta, timezone
+import numpy as np
+import pandas as pd
+from models import signals, BASE_NAMES
+
+HERE = Path(__file__).resolve().parent
+OUT = HERE / 'out'
+REG = HERE / 'registry.json'
+NOW = datetime.now(timezone(timedelta(hours=8))).date()
+MODE = sys.argv[1] if len(sys.argv)>1 else 'check'
+
+
+def stats(events, keys):
+    s = events.groupby(keys).agg(n=('hit','size'),wins=('hit','sum'),dates=('date','nunique'),price_hits=('price_hit','sum'))
+    n = s.n
+    p = s.wins / n
+    s['precision'] = p
+    s['lower95'] = (p + 1.96**2/(2*n) - 1.96*np.sqrt((p*(1-p)+1.96**2/(4*n))/n))/(1+1.96**2/n)
+    return s.sort_values(['lower95','n'],ascending=False)
+
+
+def evaluate(code,d,calendar,seeds):
+    maps = signals(d,seeds[0] if seeds else None)
+    for seed in seeds[1:]:
+        name = f'challenger_{seed}'
+        maps[name] = signals(d,seed)[name]
+    days = d.date.to_numpy()
+    ix = calendar.get_indexer(days)
+    data = d.set_index('date').reindex(calendar)
+    op,hi,lo,cl,vol = (data[k].to_numpy() for k in ['open','high','low','close','volume'])
+    for name,mask in maps.items():
+        last = -5
+        for i in ix[mask.to_numpy()]:
+            if i-last < 5:
+                continue
+            last = i
+            row = dict(code=code,method=name,date=calendar[i],close=cl[i],target=(round(cl[i]*100)*11//10+1)/100)
+            if i+5 >= len(calendar):
+                yield dict(row,status='pending')
+                continue
+            entry = op[i+1]
+            ok = vol[i+1]>0 and hi[i+1]>lo[i+1]
+            window = hi[i+1:i+6]
+            price_hit = bool((np.rint(window*1000)*10 > round(cl[i]*1000)*11).any())
+            sellable = np.flatnonzero((np.rint(window[1:]*1000)*10 > np.rint(entry*1000)*11) & (vol[i+2:i+6]>0))
+            hit = bool(ok and len(sellable))
+            peak = np.nanmax(window[1:],initial=0)
+            reason = ('hit' if hit else 'no_entry' if not ok else 'missing_bar' if np.isnan(window).any()
+                      else 'flat_or_down' if peak<=entry else 'below_threshold')
+            yield dict(row,status=reason,entry=entry,end=calendar[i+5],hit=int(hit),price_hit=int(price_hit),
+                       first_hit=calendar[i+2+sellable[0]] if hit else '',peak_return=peak/entry-1 if ok and peak else None)
+
+
+def research(reg,events,asof):
+    # A nightly candidate gets one historical screen. Weekly winners enter shadow testing.
+    week = NOW.strftime('%G-%V')
+    month = NOW.strftime('%Y-%m')
+    scores = stats(events,['method'])
+    if MODE=='nightly':
+        seed = int(NOW.strftime('%Y%m%d'))
+        name = f'challenger_{seed}'
+        if name in scores.index:
+            reg['pool'][str(seed)] = float(scores.loc[name,'lower95'])
+        if reg.get('week',week)!=week and reg['pool']:
+            choices = [s for s in reg['pool'] if s<str(seed)]
+            if choices:
+                winner = max(choices,key=reg['pool'].get)
+                reg['shadow'][winner] = asof
+                reg['pool'] = {k:v for k,v in reg['pool'].items() if k not in choices}
+            for key,start in list(reg['shadow'].items()):
+                recent = events[events.date>start]
+                if recent.date.nunique()<20:
+                    continue
+                test = stats(recent,['method'])
+                name = 'challenger_'+key
+                baseline = test.reindex(list(BASE_NAMES)+['challenger_'+s for s in reg['active']]).lower95.max()
+                if name in test.index and test.loc[name,'n']>=100 and test.loc[name,'lower95']>baseline:
+                    reg['active'][key] = asof
+                del reg['shadow'][key]
+        reg['week'] = week
+        if reg.get('month')!=month:
+            recent = events[events.date>=str(NOW-timedelta(days=90))]
+            test = stats(recent,['method'])
+            test.to_csv(OUT/'monthly.csv')
+            for key in list(reg['active']):
+                name = 'challenger_'+key
+                if name not in test.index or test.loc[name,'lower95']<=test.reindex(BASE_NAMES).lower95.max():
+                    del reg['active'][key]
+            for name in BASE_NAMES:
+                if name in test.index and test.loc[name,'n']>=100 and test.loc[name,'precision']<.9*scores.loc[name,'precision']:
+                    reg['paused'][name]=month
+                else:
+                    reg['paused'].pop(name,None)
+            reg['month']=month
+        REG.write_text(json.dumps(reg,indent=2,sort_keys=True)+'\n')
+
+
+def main():
+    OUT.mkdir(exist_ok=True)
+    reg = json.loads(REG.read_text()) if REG.exists() else dict(pool={},shadow={},active={},paused={})
+    seeds = sorted(map(int,set(reg['active'])|set(reg['shadow'])))
+    if MODE=='nightly':
+        seeds.append(int(NOW.strftime('%Y%m%d')))
+    codes = (HERE.parent/'StockTicker.txt').read_text(encoding='utf-8-sig').split()
+    frames = {c:pd.read_csv(HERE.parent/'StockData'/(c+'.csv')) for c in codes}
+    calendar = pd.Index(sorted(set().union(*(set(d.date) for d in frames.values()))))
+    asof = calendar[-1]
+    coverage = sum(d.date.iloc[-1]==asof for d in frames.values())
+    if coverage < .95*len(frames):
+        raise RuntimeError('partial market snapshot')
+    rows = pd.DataFrame(r for c,d in frames.items() for r in evaluate(c,d,calendar,seeds))
+    rows.to_csv(OUT/'signals.csv',index=False)
+    done = rows.dropna(subset=['hit']).copy()
+    done[['hit','price_hit']] = done[['hit','price_hit']].astype(int)
+    research(reg,done,asof)
+    fixed = done[done.date.str.startswith('2026') & done.method.isin(BASE_NAMES) & done.end.str.startswith('2026')]
+    for label,sample in [('2026',fixed),('rolling',done[done.date>=str(pd.Timestamp(asof).date()-timedelta(days=365))])]:
+        methods = stats(sample,['method'])
+        pairs = stats(sample,['code','method'])
+        methods.to_csv(OUT/(label+'_methods.csv'))
+        pairs.to_csv(OUT/(label+'_pairs.csv'))
+        pairs[pairs.precision>.9].to_csv(OUT/(label+'_over90.csv'))
+        print(label,asof,coverage,methods,sep='\n')
+    pd.crosstab(done.method,done.status).to_csv(OUT/'failures.csv')
+    eligible = (set(BASE_NAMES)-set(reg['paused'])) | {'challenger_'+s for s in reg['active']}
+    live = rows[rows.date==asof][['code','method','date','close','target']].join(pairs,on=['code','method'])
+    live = live.join(methods[['lower95','dates']],on='method',rsuffix='_method')
+    live['alert'] = (live.method.isin(eligible) & (live.n>=10) & (live.precision>.90)
+                     & (live.lower95_method>.90) & (live.dates_method>=30))
+    live.to_csv(OUT/'latest.csv',index=False)
+    alerts = live[live.alert]
+    alerts.to_csv(OUT/'alerts.csv',index=False)
+    print('latest',len(live),'qualified',len(alerts))
+    (OUT/'summary.json').write_text(json.dumps(dict(asof=asof,coverage=coverage,total=len(frames),alerts=len(alerts))))
+    if MODE=='daily' and asof!=str(NOW):
+        print('No fresh close. Notifications suppressed.')
+
+
+if __name__=='__main__':
+    main()
