@@ -137,12 +137,17 @@ def _signals(df, seed=None, expression=None, *, candidates=None):
         activity - .5 * week - .4 * drop + .4 * finish + .3 * volume,
         _logits(x, y, train, 30),
     ]
+    def candidate_score(source,features):
+        from formula import score as formula_score
+        if source.startswith('discover:'):
+            from features import score as rolling_score
+            return rolling_score(source,d)
+        return formula_score(source,features)
+
     if candidates:
-        from formula import score as formula_score
-        scores.extend(formula_score(source,x) for source in candidates.values())
+        scores.extend(candidate_score(source,x) for source in candidates.values())
     elif expression is not None:
-        from formula import score as formula_score
-        scores.append(formula_score(expression,x))
+        scores.append(candidate_score(expression,x))
     elif seed is not None:
         rng = np.random.default_rng(seed)
         # Random pairwise interactions plus a random subset of main effects.
@@ -151,7 +156,21 @@ def _signals(df, seed=None, expression=None, *, candidates=None):
         features = np.column_stack((x[:, subset], x[:, left] * x[:, right]))
         scores.append(_logits(features, y, train, rng.uniform(20, 120)))
 
+    breakout = None
     for name, score in zip(names, scores):
-        cutoff = _cutoff(score, y, train, valid)
-        result[name].iloc[len(df) - len(d):] = usable & (idx >= end) & (score >= cutoff)
+        finite = np.isfinite(score)
+        if (train & finite).sum()<100 or (valid & finite).sum()<50:
+            continue
+        source = '' if name in BASE_NAMES else (candidates[name] if candidates else expression or '')
+        if source.startswith('discover:') and ':breakout|' in source:
+            ref = train & finite & breakout
+            if ref.sum()<20:
+                continue
+            cutoff = np.quantile(score[ref],.8)
+            finite = finite & breakout
+        else:
+            cutoff = _cutoff(score, y, train & finite, valid & finite)
+        if name=='breakout':
+            breakout = score>=cutoff
+        result[name].iloc[len(df) - len(d):] = usable & finite & (idx >= end) & (score >= cutoff)
     return result

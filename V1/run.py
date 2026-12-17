@@ -90,6 +90,13 @@ def research(reg,events,asof):
                 test = stats(recent,['method'])
                 name = 'challenger_'+key
                 baseline = test.reindex(list(BASE_NAMES)+['challenger_'+s for s in reg['active']]).lower95.max()
+                if FORMULAS.get(key,'').startswith('discover:'):
+                    # Count only the candidate's own prospective dates, not market-wide dates.
+                    if name not in test.index or test.loc[name,'dates']<20 or test.loc[name,'n']<100:
+                        if (NOW-datetime.fromisoformat(start).date()).days<90:
+                            continue
+                        del reg['shadow'][key]
+                        continue
                 if name in test.index and test.loc[name,'n']>=100 and test.loc[name,'lower95']>baseline:
                     reg['active'][key] = asof
                 del reg['shadow'][key]
@@ -149,6 +156,13 @@ def main():
     done = rows.dropna(subset=['hit']).copy()
     done[['hit','price_hit']] = done[['hit','price_hit']].astype(int)
     research(reg,done,asof)
+    categories = {}
+    for key,source in FORMULAS.items():
+        if source.startswith('discover:'):
+            status = ('active' if key in reg['active'] else 'shadow' if key in reg['shadow']
+                      else 'retired' if key in reg.get('reviewed_formulas',[]) else 'pending')
+            categories[key] = dict(category=source.split(':')[1],status=status,method='challenger_'+key)
+    (OUT/'discovery_categories.json').write_text(json.dumps(categories,indent=2))
     fixed = done[done.date.str.startswith('2026') & done.method.isin(BASE_NAMES) & done.end.str.startswith('2026')]
     audit(fixed,OUT)
     for label,sample in [('2026',fixed),('rolling',done[done.date>=str(pd.Timestamp(asof).date()-timedelta(days=365))])]:

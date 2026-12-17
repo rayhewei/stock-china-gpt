@@ -20,7 +20,10 @@ def measure_many(sources,stress,workers=None,*,report=None):
     candidates = {}
     for i,source in enumerate(sources):
         pattern,expr = split(source)
-        if expr or not pattern:
+        if source.startswith('discover:'):
+            from features import parse
+            parse(source)
+        elif expr or not pattern:
             validate(expr)
         candidates[f'challenger_{100000000+i}'] = source
     root = run.HERE.parent

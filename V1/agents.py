@@ -1,4 +1,4 @@
-"""Seven research roles with independent quantitative and candle reviews."""
+"""Eleven research roles with independent quantitative and candle reviews."""
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import time
@@ -50,7 +50,7 @@ def ask(role,task,context):
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp)/'answer'
         cmd = [exe,'exec','--ignore-user-config','--skip-git-repo-check','--ephemeral','-m',MODEL,
-               '-s','read-only','-c','model_reasoning_effort="low"','-c','web_search="'+('live' if role=='market' else 'disabled')+'"','-o',str(out),'-']
+               '-s','read-only','-c','model_reasoning_effort="low"','-c','web_search="'+('live' if role in ('market','research_explorer') else 'disabled')+'"','-o',str(out),'-']
         prompt = f'V1 {role}. {RULES}\n{DESC}\n{task}\nEvidence:\n{context}'
         p = subprocess.run(cmd,input=prompt.encode(),cwd=tmp,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=240)
         if p.returncode or not out.exists():
@@ -144,6 +144,8 @@ def cycle():
                       metrics={k:(HERE/'out'/k).read_text() for k in ('summary.json','failures.csv','2026_methods.csv','walk_summary.csv')})
         past = sorted((MEM/'candles').glob('*.json'))[-3:]
         record['candle_lessons'] = [json.loads(f.read_text(encoding='utf8')).get('evolution') for f in past]
+        discoveries = sorted((MEM/'discovery').glob('????-??-??.json'))[-3:]
+        record['discovery_lessons'] = [json.loads(f.read_text(encoding='utf8')).get('evolution') for f in discoveries]
         save(file,record)
     tasks = dict(ROLES)
     for role,task in ROLES:
@@ -209,4 +211,8 @@ if __name__=='__main__':
     try:
         cycle()
     finally:
-        candle_cycle()
+        try:
+            candle_cycle()
+        finally:
+            import discovery
+            discovery.daily(sys.modules[__name__])
