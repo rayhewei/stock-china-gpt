@@ -36,10 +36,28 @@ def predict(d,seed):
 
 
 def evaluate(code,d,calendar,seeds,*,candidates=None):
+    from blend import PREFIX, compute, decode
+    if candidates and 'synthesis_plan' in candidates:
+        maps,votes,trend,out = compute(d,calendar,candidates['synthesis_plan'])
+        maps['union'] = pd.Series(votes.any(axis=1)[calendar.get_indexer(d.date)],index=d.index)
+        for row in evaluate_masks(code,d,calendar,maps):
+            i = calendar.get_loc(row['date'])
+            row.update(votes=''.join(map(str,votes[i])),trend='up' if trend[i] else 'other',
+                       accepted=''.join(map(str,out[i].astype(int))))
+            yield row
+        return
+    blends = {s:FORMULAS.get(str(s),'') for s in seeds if FORMULAS.get(str(s),'').startswith(PREFIX)}
+    seeds = [s for s in seeds if s not in blends]
     maps = signals(d,candidates=candidates) if candidates else predict(d,seeds[0] if seeds else None)
+    for key,src in blends.items():
+        maps[f'challenger_{key}'] = compute(d,calendar,src)[0][decode(src)['primary']]
     for seed in seeds[1:]:
         name = f'challenger_{seed}'
         maps[name] = predict(d,seed)[name]
+    yield from evaluate_masks(code,d,calendar,maps)
+
+
+def evaluate_masks(code,d,calendar,maps):
     days = d.date.to_numpy()
     ix = calendar.get_indexer(days)
     data = d.set_index('date').reindex(calendar)
@@ -47,7 +65,7 @@ def evaluate(code,d,calendar,seeds,*,candidates=None):
     for name,mask in maps.items():
         last = -5
         for i in ix[mask.to_numpy()]:
-            if i-last < 5:
+            if name!='union' and i-last < 5:
                 continue
             last = i
             row = dict(code=code,method=name,date=calendar[i],close=cl[i],target=(round(cl[i]*100)*11//10+1)/100)
@@ -90,7 +108,7 @@ def research(reg,events,asof):
                 test = stats(recent,['method'])
                 name = 'challenger_'+key
                 baseline = test.reindex(list(BASE_NAMES)+['challenger_'+s for s in reg['active']]).lower95.max()
-                if FORMULAS.get(key,'').startswith('discover:'):
+                if FORMULAS.get(key,'').startswith(('discover:','blend:')):
                     # Count only the candidate's own prospective dates, not market-wide dates.
                     if name not in test.index or test.loc[name,'dates']<20 or test.loc[name,'n']<100:
                         if (NOW-datetime.fromisoformat(start).date()).days<90:
@@ -158,10 +176,11 @@ def main():
     research(reg,done,asof)
     categories = {}
     for key,source in FORMULAS.items():
-        if source.startswith('discover:'):
+        if source.startswith(('discover:','blend:')):
             status = ('active' if key in reg['active'] else 'shadow' if key in reg['shadow']
                       else 'retired' if key in reg.get('reviewed_formulas',[]) else 'pending')
-            categories[key] = dict(category=source.split(':')[1],status=status,method='challenger_'+key)
+            category = 'cross_research' if source.startswith('blend:') else source.split(':')[1]
+            categories[key] = dict(category=category,status=status,method='challenger_'+key)
     (OUT/'discovery_categories.json').write_text(json.dumps(categories,indent=2))
     fixed = done[done.date.str.startswith('2026') & done.method.isin(BASE_NAMES) & done.end.str.startswith('2026')]
     audit(fixed,OUT)

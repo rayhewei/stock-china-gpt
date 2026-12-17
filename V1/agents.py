@@ -1,4 +1,4 @@
-"""Eleven research roles with independent quantitative and candle reviews."""
+"""Fifteen research roles with independent quantitative and candle reviews."""
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import time
@@ -145,6 +145,8 @@ def cycle():
         past = sorted((MEM/'candles').glob('*.json'))[-3:]
         record['candle_lessons'] = [json.loads(f.read_text(encoding='utf8')).get('evolution') for f in past]
         discoveries = sorted((MEM/'discovery').glob('????-??-??.json'))[-3:]
+        combined = sorted((MEM/'synthesis').glob('????-??-??.json'))[-3:]
+        record['combined_lessons'] = [json.loads(f.read_text(encoding='utf8')).get('meta_learning') for f in combined]
         record['discovery_lessons'] = [json.loads(f.read_text(encoding='utf8')).get('evolution') for f in discoveries]
         save(file,record)
     tasks = dict(ROLES)
@@ -214,5 +216,9 @@ if __name__=='__main__':
         try:
             candle_cycle()
         finally:
-            import discovery
-            discovery.daily(sys.modules[__name__])
+            try:
+                import discovery
+                discovery.daily(sys.modules[__name__])
+            finally:
+                import synthesis
+                synthesis.daily(sys.modules[__name__])

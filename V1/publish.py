@@ -15,12 +15,16 @@ def submit(day,expression,slot=None):
     from candles import split
     pattern,expr = split(expression)
     discovery = expression.startswith('discover:')
-    if discovery:
+    ensemble = expression.startswith('blend:')
+    if ensemble:
+        from blend import decode
+        decode(expression)
+    elif discovery:
         from features import parse
         parse(expression)
     elif expr or not pattern:
         validate(expr)
-    key = ('3' if discovery else '2' if pattern else '1')+datetime.date.fromisoformat(day).strftime('%Y%m%d')
+    key = ('4' if ensemble else '3' if discovery else '2' if pattern else '1')+datetime.date.fromisoformat(day).strftime('%Y%m%d')
     if slot is not None:
         if slot not in (8,12,16,20):
             raise ValueError('unknown research slot')
