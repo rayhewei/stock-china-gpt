@@ -2,3 +2,5 @@ StockData/
 __pycache__/
 V1/out/
 V1/state/
+
+V1/memory/

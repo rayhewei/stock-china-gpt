@@ -24,11 +24,21 @@ def stats(events, keys):
     return s.sort_values(['lower95','n'],ascending=False)
 
 
+PROPOSALS = HERE/'proposals.json'
+FORMULAS = json.loads(PROPOSALS.read_text()) if PROPOSALS.exists() else {}
+
+
+def predict(d,seed):
+    if seed is not None and int(seed)>=100000000:
+        return signals(d,seed,FORMULAS[str(seed)])
+    return signals(d,seed)
+
+
 def evaluate(code,d,calendar,seeds):
-    maps = signals(d,seeds[0] if seeds else None)
+    maps = predict(d,seeds[0] if seeds else None)
     for seed in seeds[1:]:
         name = f'challenger_{seed}'
-        maps[name] = signals(d,seed)[name]
+        maps[name] = predict(d,seed)[name]
     days = d.date.to_numpy()
     ix = calendar.get_indexer(days)
     data = d.set_index('date').reindex(calendar)
@@ -103,6 +113,12 @@ def research(reg,events,asof):
 def main():
     OUT.mkdir(exist_ok=True)
     reg = json.loads(REG.read_text()) if REG.exists() else dict(pool={},shadow={},active={},paused={})
+    if MODE=='nightly':
+        seen = reg.setdefault('reviewed_formulas',[])
+        for key in FORMULAS:
+            if key not in seen:
+                reg['shadow'][key] = str(NOW)
+                seen.append(key)
     seeds = sorted(map(int,set(reg['active'])|set(reg['shadow'])))
     if MODE=='nightly':
         seeds.append(int(NOW.strftime('%Y%m%d')))
@@ -145,4 +161,3 @@ def main():
 
 if __name__=='__main__':
     main()
-

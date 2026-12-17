@@ -56,7 +56,7 @@ def _targets(o, h, l, v, end):
     return y
 
 
-def signals(df, seed=None):
+def signals(df, seed=None, expression=None):
     """Return {name: Boolean Series} for chronological daily bars of one ticker.
 
     True at close t targets an entry at open t+1. Training uses 2015–2022
@@ -113,7 +113,10 @@ def signals(df, seed=None):
         activity - .5 * week - .4 * drop + .4 * finish + .3 * volume,
         _logits(x, y, train, 30),
     ]
-    if seed is not None:
+    if expression is not None:
+        from formula import score as formula_score
+        scores.append(formula_score(expression,x))
+    elif seed is not None:
         rng = np.random.default_rng(seed)
         # Random pairwise interactions plus a random subset of main effects.
         left, right = rng.integers(x.shape[1], size=(2, 8))

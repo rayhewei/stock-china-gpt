@@ -1,0 +1,35 @@
+"""Submit only a validated formula through an isolated Git index. Never stage user files."""
+import datetime
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from formula import validate
+
+ROOT = Path(__file__).resolve().parents[1]
+REMOTE = 'https://github.com/rayhewei/stock-china-gpt.git'
+
+
+def submit(day,expression):
+    validate(expression)
+    key = '1'+datetime.date.fromisoformat(day).strftime('%Y%m%d')
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ,GIT_INDEX_FILE=str(Path(tmp)/'index'),GIT_TERMINAL_PROMPT='0')
+        def git(*args,data=None):
+            return subprocess.check_output(['git',*args],cwd=ROOT,env=env,input=data).decode().strip()
+        git('fetch','--no-tags',REMOTE,'refs/heads/main')
+        parent = git('rev-parse','FETCH_HEAD')
+        path = 'V1/proposals.json'
+        proposals = json.loads(git('show',parent+':'+path))
+        if expression in proposals.values():
+            return
+        if key in proposals:
+            raise ValueError('date already submitted')
+        proposals[key] = expression
+        blob = git('hash-object','-w','--stdin',data=(json.dumps(proposals,indent=2)+'\n').encode())
+        git('read-tree',parent)
+        git('update-index','--add','--cacheinfo','100644',blob,path)
+        tree = git('write-tree')
+        commit = git('commit-tree',tree,'-p',parent,'-m','V1 prospective evaluation '+day)
+        git('push',REMOTE,commit+':refs/heads/main')
