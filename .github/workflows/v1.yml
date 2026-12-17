@@ -1,0 +1,43 @@
+name: V1
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [check, daily, nightly]
+        default: check
+  schedule:
+    - cron: '38 7 * * 1-5'
+    - cron: '18 14 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: stock-v1
+  cancel-in-progress: false
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      MODE: ${{ inputs.mode || (github.event.schedule == '18 14 * * *' && 'nightly' || 'daily') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pandas==3.0.1 numpy==2.3.5
+      - uses: actions/cache@v4
+        with:
+          path: StockData
+          key: bars-v1-${{ github.run_id }}
+          restore-keys: bars-v1-
+      - run: python V1/fetch.py
+      - run: python V1/run.py "$MODE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: V1-reports
+          path: V1/out/
+      - run: python V1/notify.py
+        env:
+          SLACK: ${{ secrets.SLACK }}
