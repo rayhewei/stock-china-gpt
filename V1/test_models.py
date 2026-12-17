@@ -34,6 +34,13 @@ class ModelTests(unittest.TestCase):
         first = signals(bars.iloc[:-80], seed=37)
         full = signals(bars, seed=37)
         base = signals(bars)
+        candidates = {'challenger_10':'volume+peak','challenger_11':'slow*day-fast'}
+        batch = signals(bars,candidates=candidates)
+        for name,expression in candidates.items():
+            solo = signals(bars,int(name.split('_')[1]),expression)
+            pd.testing.assert_series_equal(batch[name],solo[name])
+        for name in BASE_NAMES:
+            pd.testing.assert_series_equal(batch[name],base[name])
         self.assertEqual(tuple(base), BASE_NAMES)
         self.assertIn("challenger_37", full)
         self.assertTrue(any(s.any() for s in first.values()))

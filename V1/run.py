@@ -1,6 +1,7 @@
 """Evaluate close-time signals against a common exchange calendar."""
 from pathlib import Path
-import json, sys
+import json, sys, os
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta, timezone
 import numpy as np
 import pandas as pd
@@ -34,8 +35,8 @@ def predict(d,seed):
     return signals(d,seed)
 
 
-def evaluate(code,d,calendar,seeds):
-    maps = predict(d,seeds[0] if seeds else None)
+def evaluate(code,d,calendar,seeds,*,candidates=None):
+    maps = signals(d,candidates=candidates) if candidates else predict(d,seeds[0] if seeds else None)
     for seed in seeds[1:]:
         name = f'challenger_{seed}'
         maps[name] = predict(d,seed)[name]
@@ -110,6 +111,20 @@ def research(reg,events,asof):
         REG.write_text(json.dumps(reg,indent=2,sort_keys=True)+'\n')
 
 
+def _ticker(args):
+    code,frame,days,seeds,candidates = args
+    return list(evaluate(code,frame,days,seeds,candidates=candidates))
+
+
+def evaluate_market(frames,days,seeds=(),candidates=None,workers=None):
+    jobs = ((code,frame,days,seeds,candidates) for code,frame in frames.items())
+    workers = workers or min(4,os.cpu_count() or 1)
+    if workers==1:
+        return pd.DataFrame(r for job in jobs for r in _ticker(job))
+    with ProcessPoolExecutor(workers) as pool:
+        return pd.DataFrame(r for batch in pool.map(_ticker,jobs,chunksize=12) for r in batch)
+
+
 def main():
     OUT.mkdir(exist_ok=True)
     reg = json.loads(REG.read_text()) if REG.exists() else dict(pool={},shadow={},active={},paused={})
@@ -129,7 +144,7 @@ def main():
     coverage = sum(d.date.iloc[-1]==asof for d in frames.values())
     if coverage < .95*len(frames):
         raise RuntimeError('partial market snapshot')
-    rows = pd.DataFrame(r for c,d in frames.items() for r in evaluate(c,d,calendar,seeds))
+    rows = evaluate_market(frames,calendar,seeds)
     rows.to_csv(OUT/'signals.csv',index=False)
     done = rows.dropna(subset=['hit']).copy()
     done[['hit','price_hit']] = done[['hit','price_hit']].astype(int)

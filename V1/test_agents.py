@@ -37,3 +37,20 @@ class AgentTests(unittest.TestCase):
             call.assert_called_once_with(None,key,'fast+slow')
         with self.assertRaises(KeyError):
             run.predict(None,199999999)
+
+    def test_batch_filter(self):
+        import agents
+        self.assertEqual(agents.parse_candidates('["fast+slow","fast + slow","bad()","day*peak"]'),
+                         ['fast+slow','day*peak'])
+        with self.assertRaises(ValueError):
+            agents.parse_candidates('["unknown+volume"]')
+
+    def test_shortlist(self):
+        def result(score,n):
+            t = {name:dict(lower95=.3) for name in run.BASE_NAMES}
+            t[experiment.KEY] = dict(n=n,dates=40,precision=.6,lower95=score)
+            return dict(full=t,stress=t)
+        with patch('experiment.measure_many',return_value=[result(.55,20),result(.42,350)]):
+            best = experiment.screen(['fast+slow','volume+peak'],'late')
+            self.assertEqual(best['engineer'],'volume+peak')
+            self.assertEqual(len(best['trials']),2)

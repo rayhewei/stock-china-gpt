@@ -56,7 +56,7 @@ def _targets(o, h, l, v, end):
     return y
 
 
-def signals(df, seed=None, expression=None):
+def signals(df, seed=None, expression=None, *, candidates=None):
     """Return {name: Boolean Series} for chronological daily bars of one ticker.
 
     True at close t targets an entry at open t+1. Training uses 2015–2022
@@ -67,6 +67,10 @@ def signals(df, seed=None, expression=None):
     one reproducible randomized feature model without altering base models.
     """
     names = BASE_NAMES + (() if seed is None else (f"challenger_{seed}",))
+    if candidates:
+        if seed is not None or expression is not None:
+            raise ValueError('choose one candidate interface')
+        names += tuple(candidates)
     result = {name: pd.Series(False, index=df.index, dtype=bool) for name in names}
     dates = pd.to_datetime(df["date"].astype(str))
     if dates.hasnans or not dates.is_monotonic_increasing or not dates.is_unique:
@@ -113,7 +117,10 @@ def signals(df, seed=None, expression=None):
         activity - .5 * week - .4 * drop + .4 * finish + .3 * volume,
         _logits(x, y, train, 30),
     ]
-    if expression is not None:
+    if candidates:
+        from formula import score as formula_score
+        scores.extend(formula_score(source,x) for source in candidates.values())
+    elif expression is not None:
         from formula import score as formula_score
         scores.append(formula_score(expression,x))
     elif seed is not None:

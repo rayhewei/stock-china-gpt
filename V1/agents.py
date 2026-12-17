@@ -1,5 +1,7 @@
 """Seven independent Codex sessions, one auditable research record per Shanghai day."""
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+import time
 import datetime as dt
 import json, os, shutil, subprocess, sys, tempfile, urllib.request
 
@@ -17,9 +19,9 @@ ROLES = [
  ('director','Prioritize one falsifiable hypothesis addressing failure categories. Avoid repeating previous experiments.'),
  ('market','Use web search only for public evidence about this hypothesis, preferably primary sources or academic research. Include a direct URL and limits. Never send internal records to search. If search fails mark unverified.'),
  ('quant','Refine the director hypothesis without changing its mechanism. Design a causal feature combination addressing the evidence. Explain expected sign, interaction, and what would falsify it.'),
- ('engineer','Preserve the quant hypothesis and all directional signs. Write executable strategy code as ONE Python arithmetic expression ranking high scores first. Return ONLY a single line expression without markdown or assignments. Use 2-8 features, numeric constants between -5 and 5, parentheses and + - * only, max 35 AST nodes. No calls, division or powers.'),
- ('experiment','Design and trigger one full-universe backtest. Choose a stress test. Return JSON only {"stress":"late" or "early" or "recent","rationale":"short reason"}. early=Jan-Jun 2026, late=Jul-Dec 2026, recent=last 90 calendar days.'),
- ('reviewer','Reject if the formula contradicts the quant hypothesis. Independently audit code and results for leakage, selection bias, weak breadth and regime sensitivity. Return JSON only {"approve":true or false,"reason":"brief audit"}. Approval only authorizes prospective shadow testing.'),
+ ('engineer','Preserve the quant hypothesis and all directional signs. Write 8 distinct Python arithmetic scoring expressions with high scores first. Explore meaningful feature interactions and ablations. Return ONLY a JSON array of 8 expression strings, no markdown. Each expression must be short. Use 2-8 features, numeric constants between -5 and 5, parentheses and + - * only, max 35 AST nodes. No calls, division or powers.'),
+ ('experiment','Predeclare one common stress period for all eight variants before seeing the formulas. Choose a stress test. Return JSON only {"stress":"late" or "early" or "recent","rationale":"short reason"}. early=Jan-Jun 2026, late=Jul-Dec 2026, recent=last 90 calendar days.'),
+ ('reviewer','Review the selected engineer formula in light of all trials and multiple testing. Reject if the formula contradicts the quant hypothesis. Independently audit code and results for leakage, selection bias, weak breadth and regime sensitivity. Return JSON only {"approve":true or false,"reason":"brief audit"}. Approval only authorizes prospective shadow testing.'),
  ('evolution','Evaluate experiment and reviewer evidence. Return JSON only {"advance":true or false,"lesson":"specific next experiment and rationale"}. Advance only for shadow evaluation, never for immediate alerts.')]
 DESC = 'Training z-scored clipped features in order: '+FEATURES+'. day/week/month=1/5/20-day returns, fast/slow=5/20-day volatility, volume=log volume ratio to prior 20d, peak=close vs prior 20d high, finish=close location, span=normalized range, body=intraday return, surge/drop=10d max/min daily return. Cutoffs fitted pre-2026. 2026 has been reused for exploration.'
 
@@ -53,6 +55,25 @@ def save(path, obj):
     tmp.replace(path)
 
 
+def parse_candidates(answer):
+    from formula import validate
+    raw = json.loads(answer)
+    if not isinstance(raw,list):
+        raise ValueError('expected array')
+    valid = {}
+    for source in raw[:8]:
+        if not isinstance(source,str):
+            continue
+        try:
+            validate(source.strip())
+        except (ValueError,SyntaxError):
+            continue
+        valid.setdefault(''.join(source.split()),source.strip())
+    if not valid:
+        raise ValueError('no valid formulas')
+    return list(valid.values())
+
+
 def cycle():
     MEM.mkdir(exist_ok=True)
     snapshot = json.loads((HERE/'out'/'summary.json').read_text())['asof']
@@ -67,15 +88,36 @@ def cycle():
         record = dict(model=MODEL,date=TODAY,previous=[(r.get('engineer'),r.get('evolution')) for r in history],
                       metrics={k:(HERE/'out'/k).read_text() for k in ('summary.json','failures.csv','2026_methods.csv','walk_summary.csv')})
         save(file,record)
+    tasks = dict(ROLES)
     for role,task in ROLES:
         if role in record:
             continue
+        if role=='engineer' and 'candidates' not in record:
+            evidence = json.dumps(record,ensure_ascii=False)
+            with ThreadPoolExecutor(2) as pool:
+                pending = {k:pool.submit(ask,k,tasks[k],evidence) for k in ('experiment','engineer') if k not in record}
+                if 'experiment' in pending:
+                    plan = json.loads(pending['experiment'].result())
+                    if plan.get('stress') not in ('early','late','recent'):
+                        raise ValueError('unknown stress')
+                    record['experiment'] = plan
+                    save(file,record)
+                candidates = parse_candidates(pending['engineer'].result())
+                record['candidates'] = candidates
+                save(file,record)
+            continue
+        if role=='engineer':
+            continue
         if role=='reviewer' and 'results' not in record:
-            from experiment import measure
-            record['results'] = measure(record['engineer'],record['experiment']['stress'])
+            from experiment import screen
+            start = time.perf_counter()
+            sources = record['candidates'] if 'candidates' in record else [record['engineer']]
+            record.update(screen(sources,record['experiment']['stress']))
+            record['batch_seconds'] = round(time.perf_counter()-start,2)
             save(file,record)
         context = record if role!='reviewer' else {k:record[k] for k in ('director','quant','engineer','experiment','results','metrics')}
         if role=='reviewer':
+            context['trials'] = record.get('trials',[])
             import inspect, run, models
             context['implementation'] = inspect.getsource(models)+inspect.getsource(run.evaluate)
             context['definitions'] = 'price_hits uses close and days 1-5. wins uses next open and days 2-5. Locked entries count as misses.'
