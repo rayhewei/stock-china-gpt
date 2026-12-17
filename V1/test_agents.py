@@ -54,3 +54,11 @@ class AgentTests(unittest.TestCase):
             best = experiment.screen(['fast+slow','volume+peak'],'late')
             self.assertEqual(best['engineer'],'volume+peak')
             self.assertEqual(len(best['trials']),2)
+
+    def test_research_slots(self):
+        import datetime as dt
+        import agents
+        for hour,minute,day,expected in [(8,29,16,20),(8,30,17,8),(12,30,17,12),(16,30,17,16),(20,30,17,20)]:
+            now = dt.datetime(2026,12,17,hour,minute,tzinfo=agents.SHANGHAI)
+            slot = agents.research_slot(now)
+            self.assertEqual((slot.day,slot.hour,slot.minute),(day,expected,30))

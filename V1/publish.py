@@ -11,9 +11,13 @@ ROOT = Path(__file__).resolve().parents[1]
 REMOTE = 'https://github.com/rayhewei/stock-china-gpt.git'
 
 
-def submit(day,expression):
+def submit(day,expression,slot=None):
     validate(expression)
     key = '1'+datetime.date.fromisoformat(day).strftime('%Y%m%d')
+    if slot is not None:
+        if slot not in (8,12,16,20):
+            raise ValueError('unknown research slot')
+        key += f'{slot:02d}'
     with tempfile.TemporaryDirectory() as tmp:
         env = dict(os.environ,GIT_INDEX_FILE=str(Path(tmp)/'index'),GIT_TERMINAL_PROMPT='0')
         def git(*args,data=None):

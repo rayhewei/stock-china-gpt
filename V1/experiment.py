@@ -70,5 +70,5 @@ def decide(record):
             and record['evolution']['advance'] is True):
         return 'reject'
     from publish import submit
-    submit(record['date'],record['engineer'])
+    submit(record['date'],record['engineer'],record.get('slot'))
     return 'submitted for forward shadow evaluation'

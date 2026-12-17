@@ -1,4 +1,4 @@
-"""Seven independent Codex sessions, one auditable research record per Shanghai day."""
+"""Seven independent Codex sessions, one auditable research record per scheduled Shanghai time slot."""
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import time
@@ -8,7 +8,20 @@ import json, os, shutil, subprocess, sys, tempfile, urllib.request
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 MEM = HERE/'memory'
-TODAY = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date().isoformat()
+SHANGHAI = dt.timezone(dt.timedelta(hours=8))
+
+
+def research_slot(now):
+    local = now.astimezone(SHANGHAI)
+    for hour in (20,16,12,8):
+        target = local.replace(hour=hour,minute=30,second=0,microsecond=0)
+        if local >= target:
+            return target
+    return target.replace(hour=20)-dt.timedelta(days=1)
+
+
+SLOT = research_slot(dt.datetime.now(SHANGHAI))
+TODAY = SLOT.date().isoformat()
 MODEL = 'gpt-6.3-astra'
 FEATURES = 'day absolute_return week month fast slow volume peak finish span body surge drop'
 RULES = """Study China A shares. Signal after close, enter next open, target strictly >10% over entry
@@ -76,16 +89,13 @@ def parse_candidates(answer):
 
 def cycle():
     MEM.mkdir(exist_ok=True)
-    snapshot = json.loads((HERE/'out'/'summary.json').read_text())['asof']
-    file = MEM/(TODAY+'.json')
-    if file.exists() and json.loads(json.loads(file.read_text(encoding='utf8'))['metrics']['summary.json'])['asof'] != snapshot:
-        file = MEM/(TODAY+'-close.json')
+    file = MEM/(SLOT.strftime('%Y-%m-%d-%H%M')+'.json')
     record = json.loads(file.read_text(encoding='utf8')) if file.exists() else {}
     if record.get('complete'):
         return
     if not record:
         history = [json.loads(f.read_text(encoding='utf8')) for f in sorted(MEM.glob('*.json'),key=lambda p:p.stat().st_mtime)[-10:]]
-        record = dict(model=MODEL,date=TODAY,previous=[(r.get('engineer'),r.get('evolution')) for r in history],
+        record = dict(model=MODEL,date=TODAY,slot=SLOT.hour,previous=[(r.get('engineer'),r.get('evolution')) for r in history],
                       metrics={k:(HERE/'out'/k).read_text() for k in ('summary.json','failures.csv','2026_methods.csv','walk_summary.csv')})
         save(file,record)
     tasks = dict(ROLES)
@@ -103,6 +113,11 @@ def cycle():
                     record['experiment'] = plan
                     save(file,record)
                 candidates = parse_candidates(pending['engineer'].result())
+                previous = {''.join(src.split()) for f in MEM.glob('*.json') if f!=file
+                            for src in json.loads(f.read_text(encoding='utf8')).get('candidates',[])}
+                candidates = [src for src in candidates if ''.join(src.split()) not in previous]
+                if not candidates:
+                    raise ValueError('all candidate formulas already tested')
                 record['candidates'] = candidates
                 save(file,record)
             continue

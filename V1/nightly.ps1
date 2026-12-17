@@ -10,6 +10,6 @@ if ($package) {
 $python = Join-Path $HOME '.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe'
 if (-not (Test-Path -LiteralPath $python)) { $python = 'python.exe' }
 New-Item -ItemType Directory -Force memory | Out-Null
-$log = Join-Path $PSScriptRoot ("memory\nightly-" + (Get-Date -Format yyyy-MM-dd) + ".log")
+$log = Join-Path $PSScriptRoot ("memory\nightly-" + (Get-Date -Format yyyy-MM-dd-HHmm) + ".log")
 & $python -u agents.py --refresh *> $log
 exit $LASTEXITCODE
