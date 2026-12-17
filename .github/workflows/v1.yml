@@ -4,7 +4,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [check, daily, nightly]
+        options: [check, daily, nightly, slack-check]
         default: check
   schedule:
     - cron: '38 7 * * 1-5'
@@ -15,7 +15,19 @@ concurrency:
   group: stock-v1
   cancel-in-progress: false
 jobs:
+  slack-check:
+    if: inputs.mode == 'slack-check'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 V1/notify.py
+        env:
+          SLACK: ${{ secrets.SLACK }}
+          MODE: check
   monitor:
+    if: inputs.mode != 'slack-check'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -35,11 +47,14 @@ jobs:
       - run: python -m unittest discover -s V1
       - run: python V1/fetch.py
       - run: python V1/run.py "$MODE"
+      - id: summary
+        run: echo "count=$(jq .alerts V1/out/summary.json)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: V1-reports
           path: V1/out/
-      - run: python V1/notify.py
+      - if: env.MODE == 'daily' && fromJSON(steps.summary.outputs.count) > 0
+        run: python V1/notify.py
         env:
           SLACK: ${{ secrets.SLACK }}
 
@@ -49,3 +64,4 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add V1/registry.json
           git diff --cached --quiet || (git commit -m "V1 nightly model review" && git push)
+

@@ -10,7 +10,19 @@ from urllib.request import Request, urlopen
 
 def main():
     out = Path(__file__).resolve().parent/'out'
-    url = os.getenv('SLACK','').strip()
+    url = os.getenv('SLACK','').strip().strip(chr(34)+chr(39))
+    if url.startswith('{'):
+        try:
+            conf = json.loads(url)
+            url = conf.get('url') or conf.get('webhook') or conf.get('webhook_url') or ''
+        except Exception:
+            raise SystemExit('Check Slack JSON configuration') from None
+    if url.startswith('xox'):
+        raise SystemExit('Slack API token detected. Incoming webhook required or configure a destination channel for bot delivery.')
+    if url.startswith('https://hooks.slack.com/triggers/'):
+        raise SystemExit('Slack workflow trigger detected. Configure an incoming webhook for text messages.')
+    if not url:
+        raise SystemExit('No Slack webhook configured')
     if not re.fullmatch(r'https://hooks\.slack\.com/services/[A-Za-z0-9_/-]+',url):
         raise SystemExit('SLACK must be a Slack incoming webhook URL')
     print('Slack webhook format OK')
@@ -34,3 +46,4 @@ def main():
 
 if __name__=='__main__':
     main()
+
