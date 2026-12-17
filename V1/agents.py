@@ -1,4 +1,4 @@
-"""Seven independent Codex sessions, one auditable research record per scheduled Shanghai time slot."""
+"""Seven research roles with independent quantitative and candle reviews."""
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import time
@@ -29,7 +29,7 @@ on sessions 2-5, no locked entries. Precision on non-overlapping calls. Ignore a
 Use only provided context unless explicitly asked for public web research. No shell, file operations,
 external messages, broker actions or other tools. Answer in English, under 110 words."""
 ROLES = [
- ('director','Prioritize one falsifiable hypothesis addressing failure categories. Avoid repeating previous experiments.'),
+ ('director','Prioritize one falsifiable hypothesis addressing failure categories. Use recent candle lessons to suggest complementary quantitative filters. Avoid repeating previous experiments.'),
  ('market','Use web search only for public evidence about this hypothesis, preferably primary sources or academic research. Include a direct URL and limits. Never send internal records to search. If search fails mark unverified.'),
  ('quant','Refine the director hypothesis without changing its mechanism. Design a causal feature combination addressing the evidence. Explain expected sign, interaction, and what would falsify it.'),
  ('engineer','Preserve the quant hypothesis and all directional signs. Write 8 distinct Python arithmetic scoring expressions with high scores first. Explore meaningful feature interactions and ablations. Return ONLY a JSON array of 8 expression strings, no markdown. Each expression must be short. Use 2-8 features, numeric constants between -5 and 5, parentheses and + - * only, max 35 AST nodes. No calls, division or powers.'),
@@ -87,6 +87,51 @@ def parse_candidates(answer):
     return list(valid.values())
 
 
+def candle_cycle():
+    """Run a separate, resumable review even when the main slot is complete."""
+    import candles
+    from experiment import candle_screen, decide
+    stamp = SLOT.strftime('%Y-%m-%d-%H%M')
+    folder = MEM/'candles'
+    folder.mkdir(parents=True,exist_ok=True)
+    file = folder/(stamp+'.json')
+    state = json.loads(file.read_text(encoding='utf8')) if file.exists() else {}
+    if state.get('complete'):
+        return
+    parent = MEM/(stamp+'.json')
+    src = json.loads(parent.read_text(encoding='utf8')) if parent.exists() else {}
+    if 'results' not in state:
+        filters = src.get('candidates') or ['volume+peak','fast+slow','body+finish','month-week']
+        stress = src.get('experiment',{}).get('stress','recent')
+        start = time.perf_counter()
+        state = dict(category='candlesticks',date=TODAY,slot=SLOT.hour,model=MODEL,
+                     filters=filters,stress=stress,report=stamp,
+                     **candle_screen(filters,stress,folder/stamp))
+        state['batch_seconds'] = round(time.perf_counter()-start,2)
+        save(file,state)
+    import inspect,run,models,formula
+    for role in ('reviewer','evolution'):
+        if role in state:
+            continue
+        context = dict(state)
+        context['rules'] = inspect.getsource(candles.detect)+inspect.getsource(run.evaluate)
+        if role=='reviewer':
+            context['filter_code'] = inspect.getsource(models)+inspect.getsource(formula)
+        prompt = ('Dedicated candlestick review. candle:NAME: means raw pattern, candle:NAME:EXPR means '
+                  'pattern AND a pre-2026 fitted score filter. No separate quant hypothesis is required. '
+                  'Compare controls and account for selection across all trials. Suggest next candle filters. '
+                  + dict(ROLES)[role])
+        verdict = json.loads(ask(role,prompt,json.dumps(context,ensure_ascii=False)))
+        if type(verdict.get('approve' if role=='reviewer' else 'advance')) is not bool:
+            raise ValueError('invalid candle verdict')
+        state[role] = verdict
+        save(file,state)
+    state['decision'] = decide(state)
+    state['complete'] = True
+    save(file,state)
+    print('candles',state['decision'])
+
+
 def cycle():
     MEM.mkdir(exist_ok=True)
     file = MEM/(SLOT.strftime('%Y-%m-%d-%H%M')+'.json')
@@ -97,6 +142,8 @@ def cycle():
         history = [json.loads(f.read_text(encoding='utf8')) for f in sorted(MEM.glob('*.json'),key=lambda p:p.stat().st_mtime)[-10:]]
         record = dict(model=MODEL,date=TODAY,slot=SLOT.hour,previous=[(r.get('engineer'),r.get('evolution')) for r in history],
                       metrics={k:(HERE/'out'/k).read_text() for k in ('summary.json','failures.csv','2026_methods.csv','walk_summary.csv')})
+        past = sorted((MEM/'candles').glob('*.json'))[-3:]
+        record['candle_lessons'] = [json.loads(f.read_text(encoding='utf8')).get('evolution') for f in past]
         save(file,record)
     tasks = dict(ROLES)
     for role,task in ROLES:
@@ -159,4 +206,7 @@ if __name__=='__main__':
     if '--refresh' in sys.argv:
         for script in ['fetch.py','run.py']:
             subprocess.run([sys.executable,str(HERE/script)],check=True,cwd=ROOT)
-    cycle()
+    try:
+        cycle()
+    finally:
+        candle_cycle()

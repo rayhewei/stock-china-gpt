@@ -3,6 +3,7 @@ import json
 import pandas as pd
 import run
 from formula import validate
+from candles import PATTERNS, split, PREFIX
 
 
 
@@ -13,12 +14,14 @@ def measure(source,stress):
     return measure_many([source],stress)[0]
 
 
-def measure_many(sources,stress,workers=None):
-    if not 1<=len(sources)<=8:
-        raise ValueError('expected 1-8 candidates')
+def measure_many(sources,stress,workers=None,*,report=None):
+    if not 1<=len(sources)<=(8+2*len(PATTERNS) if report else 8):
+        raise ValueError('unexpected number of candidates')
     candidates = {}
     for i,source in enumerate(sources):
-        validate(source)
+        pattern,expr = split(source)
+        if expr or not pattern:
+            validate(expr)
         candidates[f'challenger_{100000000+i}'] = source
     root = run.HERE.parent
     codes = (root/'StockTicker.txt').read_text(encoding='utf-8-sig').split()
@@ -32,8 +35,20 @@ def measure_many(sources,stress,workers=None):
               'recent':done.date>=since}[stress]
     def table(sample):
         result = run.stats(sample,['method'])
+        if report:
+            result['stocks'] = sample.groupby('method').code.nunique()
         return json.loads(result.to_json(orient='index'))
     full, stressed = table(done), table(done[subset])
+    if report:
+        report.mkdir(parents=True,exist_ok=True)
+        labels = dict(zip(candidates,sources))
+        for name,table_data in [('all',full),('stress',stressed)]:
+            pd.DataFrame.from_dict(table_data,orient='index').reindex([*run.BASE_NAMES,*candidates]).rename(index=labels).to_csv(report/(name+'.csv'),index_label='method')
+        per_stock = run.stats(done[done.method.isin(candidates)],['code','method'])
+        per_stock.rename(index=labels,level='method').to_csv(report/'stocks.csv')
+        current = rows[rows.date==days[-1]][['date','code','method','close','target']].copy()
+        current['method'] = current.method.replace(labels)
+        current.to_csv(report/'research_only.csv',index=False)
     def select(t,name):
         data = {k:t[k] for k in run.BASE_NAMES if k in t}
         if name in t:
@@ -43,8 +58,26 @@ def measure_many(sources,stress,workers=None):
                  failures=done[done.method==name].status.value_counts().to_dict()) for name in candidates]
 
 
+def candle_screen(filters,stress,report):
+    raw = [PREFIX+name+':' for name in PATTERNS]
+    combined = [src+filters[i%len(filters)] for i,src in enumerate(raw)]
+    sources = raw+combined+filters
+    results = measure_many(sources,stress,report=report)
+    n = len(raw)
+    best = shortlist(sources[:2*n],results[:2*n])
+    pos = sources.index(best['engineer'])%n
+    best['controls'] = dict(pattern=raw[pos],filter=combined[pos][len(raw[pos]):],
+                            standalone=results[pos]['full'].get(KEY),
+                            filter_only=results[2*n+pos%len(filters)]['full'].get(KEY),
+                            combined=results[pos+n]['full'].get(KEY))
+    return best
+
+
 def screen(sources,stress):
-    results = measure_many(sources,stress)
+    return shortlist(sources,measure_many(sources,stress))
+
+
+def shortlist(sources,results):
     def rank(i):
         r = results[i]
         return passed(r), r['full'].get(KEY,{}).get('lower95',-1)

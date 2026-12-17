@@ -12,8 +12,11 @@ REMOTE = 'https://github.com/rayhewei/stock-china-gpt.git'
 
 
 def submit(day,expression,slot=None):
-    validate(expression)
-    key = '1'+datetime.date.fromisoformat(day).strftime('%Y%m%d')
+    from candles import split
+    pattern,expr = split(expression)
+    if expr or not pattern:
+        validate(expr)
+    key = ('2' if pattern else '1')+datetime.date.fromisoformat(day).strftime('%Y%m%d')
     if slot is not None:
         if slot not in (8,12,16,20):
             raise ValueError('unknown research slot')

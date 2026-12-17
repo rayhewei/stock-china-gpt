@@ -57,6 +57,26 @@ def _targets(o, h, l, v, end):
 
 
 def signals(df, seed=None, expression=None, *, candidates=None):
+    from candles import PREFIX, detect, split
+    if expression and expression.startswith(PREFIX):
+        candidates = {f'challenger_{seed}':expression}
+        seed = expression = None
+    if not candidates or not any(src.startswith(PREFIX) for src in candidates.values()):
+        return _signals(df,seed,expression,candidates=candidates)
+    # Apply the pattern before overlap suppression. Compute each shared filter once.
+    patterns = detect(df)
+    parsed = {name:split(src) for name,src in candidates.items()}
+    filters = {src:src for _,src in parsed.values() if src}
+    base = _signals(df,candidates=filters)
+    result = {name:base[name] for name in BASE_NAMES}
+    eligible = pd.to_datetime(df.date).dt.year>=2026
+    for name,(pattern,src) in parsed.items():
+        mask = base[src] if src else eligible
+        result[name] = mask & patterns[pattern] if pattern else mask
+    return result
+
+
+def _signals(df, seed=None, expression=None, *, candidates=None):
     """Return {name: Boolean Series} for chronological daily bars of one ticker.
 
     True at close t targets an entry at open t+1. Training uses 2015–2022
