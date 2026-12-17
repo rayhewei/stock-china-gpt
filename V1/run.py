@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 import pandas as pd
 from models import signals, BASE_NAMES
+from audit import audit
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / 'out'
@@ -18,6 +19,7 @@ def stats(events, keys):
     n = s.n
     p = s.wins / n
     s['precision'] = p
+    s['price_precision'] = s.price_hits / n
     s['lower95'] = (p + 1.96**2/(2*n) - 1.96*np.sqrt((p*(1-p)+1.96**2/(4*n))/n))/(1+1.96**2/n)
     return s.sort_values(['lower95','n'],ascending=False)
 
@@ -117,11 +119,13 @@ def main():
     done[['hit','price_hit']] = done[['hit','price_hit']].astype(int)
     research(reg,done,asof)
     fixed = done[done.date.str.startswith('2026') & done.method.isin(BASE_NAMES) & done.end.str.startswith('2026')]
+    audit(fixed,OUT)
     for label,sample in [('2026',fixed),('rolling',done[done.date>=str(pd.Timestamp(asof).date()-timedelta(days=365))])]:
         methods = stats(sample,['method'])
         pairs = stats(sample,['code','method'])
         methods.to_csv(OUT/(label+'_methods.csv'))
         pairs.to_csv(OUT/(label+'_pairs.csv'))
+        pairs[pairs.price_precision>.9].to_csv(OUT/(label+'_price_over90.csv'))
         pairs[pairs.precision>.9].to_csv(OUT/(label+'_over90.csv'))
         print(label,asof,coverage,methods,sep='\n')
     pd.crosstab(done.method,done.status).to_csv(OUT/'failures.csv')
@@ -141,3 +145,4 @@ def main():
 
 if __name__=='__main__':
     main()
+
