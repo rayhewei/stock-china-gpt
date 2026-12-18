@@ -51,6 +51,9 @@ jobs:
       - run: python V1/run.py "$MODE"
       - id: summary
         run: echo "count=$(jq .alerts V1/out/summary.json)" >> "$GITHUB_OUTPUT"
+      - name: Score generative research models
+        continue-on-error: true
+        run: python V1/gpt_eval.py
       - uses: actions/upload-artifact@v4
         with:
           name: V1-reports

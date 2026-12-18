@@ -70,3 +70,23 @@ V1 recomputes the four component votes on the same stock and date before enforci
 V1/memory/synthesis contains the dated research record, full.csv, later.csv, trends.csv, stocks.csv, disagreements.csv, precision_deltas.csv, outcomes.csv.gz and latest_research.csv. The disagreement table is descriptive and includes overlapping events. Read vote codes as four-character strings. Coverage counts accepted opportunities before spacing. Performance tables enforce spacing. Latest research rows are not alerts.
 
 Only the primary may advance. In addition to the existing gates, it must beat each component in both periods, have a positive lower 95% bound for each full-period precision difference, and receive all three affirmative decisions. V1 resamples five consecutive signal dates in circular blocks 2,000 times with the same dates across methods and stocks. This check does not correct selection bias or repeated testing. Approved configurations are public data-only proposals. GitHub applies prospective review, monthly retirement and the existing Slack requirements.
+
+## Generative pretraining experiment
+
+V1 includes a small causal Transformer trained locally on the supplied ticker universe. This research track runs independently of the 15 agent roles. It writes V1/out/generative reports after refresh on Windows and in GitHub Actions. The director receives the matching summary on its next new cycle. Frozen weights are sufficient for inference with NumPy and pandas. No generated trade or alert enters the Slack pipeline.
+
+The model projects eight daily price and volume features to 32 dimensions with learned positions, four causal attention heads and one feed-forward block. It consumes up to 24 consecutive stock bars, with the prior close and volume needed to compute changes. Each training position predicts categorical next-bar close return, relative range and log volume change. The training loss sums their cross-entropies. Fine-tuning updates the whole backbone and a binary head for a strict gain above 10% relative to the next open on market sessions two through five. A locked or missing entry counts as a miss. A second copy of the original initialization receives only the identical supervised training, batch order and optimizer schedule. Only the pretrained arm receives the extra self-supervised computation.
+
+Weights use data through 2024 only. Each arm's cutoff is the pooled 99th percentile of its own 2025 scores. All 2026 and later rows are evaluation data. Signals for the same stock are spaced at least five market sessions apart. Scores are uncalibrated. The supplementary equal-budget analysis takes five highest eligible scores per day regardless of cutoff and imposes the same spacing. The 95% interval for daily hit-rate differences uses 5,000 paired circular resamples with five-date blocks. The comparison is exploratory and runs on one seed and the current stock list. It does not account for survivorship, unadjusted corporate actions, execution costs or repeated research on the same dates.
+
+Run these commands from the repository root to reproduce with Python 3.12 and the existing pandas and NumPy dependencies. Only training and the optional parity test require PyTorch. Retraining replaces checkpoints. The scheduled scorer never refits them.
+
+```sh
+python -m pip install torch==2.6.0
+python V1/train_gpt.py
+python V1/gpt_eval.py --freeze
+python -m unittest discover -s V1
+python V1/gpt_eval.py
+```
+
+The checkpoints directory stores generative.npz before fine-tuning, pretrained.npz and scratch.npz after training, training.json and limits.json. The portable scorer loads arrays without pickle. See summary.json for aggregate results, signals.csv for threshold outcomes, equal_budget.csv for matched selections and latest_research.csv for the latest research scores.

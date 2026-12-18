@@ -142,6 +142,11 @@ def cycle():
         history = [json.loads(f.read_text(encoding='utf8')) for f in sorted(MEM.glob('*.json'),key=lambda p:p.stat().st_mtime)[-10:]]
         record = dict(model=MODEL,date=TODAY,slot=SLOT.hour,previous=[(r.get('engineer'),r.get('evolution')) for r in history],
                       metrics={k:(HERE/'out'/k).read_text() for k in ('summary.json','failures.csv','2026_methods.csv','walk_summary.csv')})
+        gpt = HERE/'out'/'generative'/'summary.json'
+        if gpt.exists():
+            summary = json.loads(gpt.read_text())
+            if summary['asof']==json.loads(record['metrics']['summary.json'])['asof']:
+                record['generative_comparison'] = summary
         past = sorted((MEM/'candles').glob('*.json'))[-3:]
         record['candle_lessons'] = [json.loads(f.read_text(encoding='utf8')).get('evolution') for f in past]
         discoveries = sorted((MEM/'discovery').glob('????-??-??.json'))[-3:]
@@ -210,6 +215,10 @@ if __name__=='__main__':
     if '--refresh' in sys.argv:
         for script in ['fetch.py','run.py']:
             subprocess.run([sys.executable,str(HERE/script)],check=True,cwd=ROOT)
+        # Experimental model errors must not suppress the independent research tracks.
+        status = subprocess.run([sys.executable,str(HERE/'gpt_eval.py')],cwd=ROOT)
+        if status.returncode:
+            print('Generative research unavailable',flush=True)
     try:
         cycle()
     finally:
