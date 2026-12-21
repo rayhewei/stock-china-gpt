@@ -1,0 +1,266 @@
+"""Local V1 management. Only bounded scheduling decisions cross into research."""
+import argparse
+import csv
+import datetime as dt
+import json
+import subprocess
+from collections import Counter
+import agents as api
+
+HOME = api.HERE/'state'/'supervisor'
+STATUS = HOME/'health.json'
+PLAN = HOME/'plan.json'
+TRACKS = {
+    'quant': 'director market quant candidates experiment reviewer evolution',
+    'candles': 'results reviewer evolution',
+    'discovery': 'gap_analyst research_explorer feature_engineer research_architect',
+    'synthesis': 'research_synthesis ensemble_learning comparison contradiction_analysis meta_learning reviewer evolution'
+}
+SPECIALTIES = ('liquidity','regime','volume','volatility','reversal','breakout','abstention','redundancy')
+GPU = ('wide120','gru120','tcn120','transformer120','transformer240','wide60')
+TASKS = {
+    'performance_auditor': 'Audit agent completion, stagnation and reliability. Identify one weakness and a falsifiable remedy. Audit degraded methods on monthly review.',
+    'organization_architect': 'Review division of labor. Choose two different specialties for the director and gap analyst. Replace redundant specialties. Propose a missing role and justify any retirement. Add "director" and "gap_analyst" to JSON using only '+str(SPECIALTIES),
+    'resource_manager': 'Allocate CPU workers, parallel LLM calls and one nightly GPU challenger based on evidence. Add integer "workers" (1-4), integer "parallel" (1-2), and "gpu" from '+str(GPU),
+    'operations_manager': 'Diagnose gaps in workload completion. Recommend recovery and prioritize a track. Add "priority" from '+str(tuple(TRACKS)),
+    'chief_supervisor': 'Assign a new falsifiable research question to the next director. Target >90% prospective precision without weakening sample or validation rules. Use audit findings. Add "focus" from '+str(SPECIALTIES)
+}
+
+
+def read(path):
+    return json.loads(path.read_text(encoding='utf8')) if path.exists() else {}
+
+
+def paths(slot,mem):
+    day = slot.date().isoformat()
+    key = slot.strftime('%Y-%m-%d-%H%M')+'.json'
+    return dict(quant=mem/key,candles=mem/'candles'/key,
+                discovery=mem/'discovery'/(day+'.json'),synthesis=mem/'synthesis'/(day+'.json'))
+
+
+def missing(track,state):
+    fields = TRACKS[track].split()
+    if track=='discovery' and state.get('sources'):
+        fields += ['results','reviewer','evolution']
+    return ['engineer' if f=='candidates' else f for f in fields if f not in state]+(
+        [] if state.get('complete') and state.get('decision') else ['decision'])
+
+
+def inspect(slot,mem):
+    result = {}
+    for track,path in paths(slot,mem).items():
+        state = read(path)
+        result[track] = dict(missing=missing(track,state),decision=state.get('decision'))
+    return result
+
+
+def audit(slot,mem):
+    counts,roles,recent = {},{},{}
+    for track,path in paths(slot,mem).items():
+        records = [read(f) for f in sorted(path.parent.glob('????-??-??*.json'))[-120:]]
+        records = [r for r in records if r.get('date','')>=(slot.date()-dt.timedelta(days=30)).isoformat()]
+        counts[track] = dict(Counter(r.get('decision','incomplete') for r in records))
+        for r in records:
+            fields = TRACKS[track].split()
+            if track=='discovery' and r.get('sources'):
+                fields += ['reviewer','evolution']
+            for f in fields:
+                role = 'engineer' if f=='candidates' else f
+                stat = roles.setdefault(role,[0,0])
+                stat[0] += int(f in r)
+                stat[1] += 1
+        recent[track] = [dict(date=r['date'],decision=r.get('decision'),
+            score=r.get('results',{}).get('full',{}).get('challenger_100000000'),
+            stress=r.get('results',{}).get('stress',{}).get('challenger_100000000'),
+            focus=r.get('management',{}).get('focus')) for r in records[-8:]]
+    first = min((f.stem[:10] for f in mem.glob('????-??-??-????.json')),default=slot.date().isoformat())
+    missed = []
+    for i in range(30):
+        for hour in (8,12,16,20):
+            when = (slot-dt.timedelta(days=i)).replace(hour=hour)
+            if first<when.date().isoformat() and when<=slot:
+                for name,path in paths(when,mem).items():
+                    if not path.exists() and (hour==8 or name in ('quant','candles')):
+                        missed.append([when.isoformat(),name])
+    return dict(decisions=counts,observed_roles_done_expected=roles,missing_records=missed,recent=recent)
+
+
+def resources():
+    try:
+        p = subprocess.run(['nvidia-smi','--query-gpu=memory.free,utilization.gpu',
+            '--format=csv,noheader,nounits'],capture_output=True,text=True,timeout=10,check=True)
+        free,busy = map(int,p.stdout.splitlines()[0].split(','))
+        return dict(free_mib=free,busy_pct=busy)
+    except (OSError,ValueError,IndexError,subprocess.SubprocessError):
+        return {}
+
+
+def validate(role,obj):
+    if not isinstance(obj,dict) or not isinstance(obj.get('brief'),str) or not 1<=len(obj['brief'].strip())<=900:
+        raise ValueError('invalid management brief')
+    fields = {'chief_supervisor':dict(focus=SPECIALTIES),
+              'organization_architect':dict(director=SPECIALTIES,gap_analyst=SPECIALTIES),
+              'operations_manager':dict(priority=tuple(TRACKS)),
+              'resource_manager':dict(gpu=GPU,workers=range(1,5),parallel=range(1,3))}.get(role,{})
+    for key,allowed in fields.items():
+        if type(obj.get(key)) is not type(allowed[0]) or obj[key] not in allowed:
+            raise ValueError('invalid '+key)
+    if role=='organization_architect' and obj['director']==obj['gap_analyst']:
+        raise ValueError('duplicate specialties')
+    return {k:obj[k] for k in ['brief',*fields]}
+
+
+def periods(now,failed):
+    day = now.date().isoformat()
+    hour = now.strftime('%Y-%m-%d-%H')
+    return dict(performance_auditor=day+('-close' if now.hour>=16 else ''),
+                organization_architect=now.strftime('%Y-%m-%G-W%V'),
+                resource_manager=day,operations_manager=hour if failed else day,
+                chief_supervisor=hour)
+
+
+def structure(folder,period,answers):
+    """The two specialty assignments can change. Core checks stay permanent."""
+    if 'organization_architect' not in answers:
+        return
+    dest = folder/'organization'
+    dest.mkdir(exist_ok=True)
+    path = dest/(period+'.json')
+    if path.exists():
+        return
+    past = sorted(dest.glob('*.json'))
+    old = read(past[-1])['active'] if past else {}
+    active = {role:answers['organization_architect'][role] for role in ('director','gap_analyst')}
+    retired = {k:v for k,v in old.items() if v!=active[k]}
+    api.save(path,dict(active=active,retired=retired,review=answers['organization_architect']['brief']))
+
+
+def diagnostics(slot,mem):
+    logs = sorted(mem.glob('nightly-*.log'))
+    if not logs or logs[-1].stem[8:]<slot.strftime('%Y-%m-%d-%H%M'):
+        return []
+    text = logs[-1].read_text(encoding='utf8',errors='replace').lower()
+    return [name for name,token in [('quota','usage limit'),('model_access','not supported'),
+            ('snapshot','inconsistent snapshot'),('timeout','timed out'),('gpu','gpu research unavailable'),
+            ('generative','generative research unavailable'),('pipeline','traceback (most recent call last)')]
+            if token in text]
+
+
+def manage(now,status):
+    folder = HOME/'reviews'
+    folder.mkdir(parents=True,exist_ok=True)
+    evidence = dict(health=status,performance=audit(api.SLOT,api.MEM),prior=read(PLAN),
+                    close=read(api.HERE/'out'/'summary.json'),gpu=resources())
+    for name in ('rolling_methods.csv','failures.csv'):
+        path = api.HERE/'out'/name
+        if path.exists():
+            evidence[name] = path.read_text(encoding='utf8')[:1500]
+    reports = sorted((HOME/'nightly').glob('*/metrics.csv'))
+    if reports:
+        with reports[-1].open(encoding='utf8') as f:
+            evidence['last_gpu_study'] = list(csv.DictReader(f))
+    evidence['management'] = {}
+    evidence['diagnostics'] = diagnostics(api.SLOT,api.MEM)
+    history = sorted((HOME/'organization').glob('*.json'))
+    evidence['earlier_assignments'] = [read(p) for p in history[-4:]]
+    evidence['definitions'] = ('wins use next-open entry and highs on sessions 2-5. price_hits is a separate '
+        'diagnostic using signal close and sessions 1-5. Neither count bounds the other.')
+    evidence['monthly_review'] = not any(folder.glob(now.strftime('%Y-%m')+'-*-organization_architect.json'))
+    errors = {}
+    cooldown = HOME/'quota.json'
+    retry = read(cooldown).get('retry_after',0)
+    for role,period in periods(now,bool(status['pending'])).items():
+        path = folder/(period+'-'+role+'.json')
+        row = read(path)
+        if 'result' not in row and now.timestamp()<retry:
+            errors[role] = 'Management quota cooldown'
+            continue
+        if ('result' not in row and row.get('attempts',0)<4
+                and now.timestamp()>=row.get('retry_after',0)):
+            row.update(model=api.MODEL,attempts=row.get('attempts',0)+1,time=now.isoformat())
+            api.save(path,row)
+            try:
+                task = TASKS[role]+'. Return only JSON with "brief" (under 65 words) and requested fields.'
+                row['result'] = validate(role,json.loads(api.ask(role,task,json.dumps(evidence))))
+                row.pop('error',None)
+            except Exception as exc:
+                row['retry_after'] = now.timestamp()+(3600 if 'usage limit' in str(exc) else 900)
+                if 'usage limit' in str(exc):
+                    retry = row['retry_after']
+                    api.save(cooldown,dict(retry_after=retry))
+                row['error'] = type(exc).__name__+': '+str(exc)[-240:]
+            api.save(path,row)
+        if 'result' in row:
+            evidence['management'][role] = row['result']
+        else:
+            errors[role] = row.get('error','interrupted')
+    answers = evidence['management']
+    structure(HOME,periods(now,False)['organization_architect'],answers)
+    plan = dict(time=now.isoformat(),model=api.MODEL,accepted={})
+    for role in TASKS:
+        reply = answers.get(role,{})
+        if reply:
+            plan['accepted'][role] = now.timestamp()
+        plan[role] = reply.get('brief','')
+        plan.update({k:v for k,v in reply.items() if k!='brief'})
+    previous = api.assignment()
+    for role in errors:
+        accepted = previous.get('accepted',{}).get(role,0)
+        if previous.get(role) and now.timestamp()-accepted<26*3600:
+            plan['accepted'][role] = accepted
+            for key in (role,*{'organization_architect':['director','gap_analyst'],
+                               'chief_supervisor':['focus'],'operations_manager':['priority'],
+                               'resource_manager':['gpu','workers','parallel']}.get(role,[])):
+                if key in previous:
+                    plan[key] = previous[key]
+    plan['degraded'] = list(errors)
+    api.save(PLAN,plan)
+    api.save(HOME/'audit.json',evidence['performance'])
+    return errors
+
+
+def recovery(now,slot,pending,running,previous):
+    age = (now-slot).total_seconds()
+    same = previous.get('slot')==slot.isoformat()
+    count = previous.get('restarts',0) if same else 0
+    due = (pending and not running and 600<=age<4*3600 and count<2 and
+           (not same or now.timestamp()-previous.get('last_restart',0)>=900))
+    return dict(slot=slot.isoformat(),time=now.isoformat(),pending=pending,running=running,
+                restarts=count+int(bool(due)),restart=bool(due),
+                last_restart=now.timestamp() if due else previous.get('last_restart',0) if same else 0)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--running',action='store_true')
+    parser.add_argument('--manage',action='store_true')
+    args = parser.parse_args()
+    HOME.mkdir(parents=True,exist_ok=True)
+    now = dt.datetime.now(api.SHANGHAI)
+    checks = inspect(api.SLOT,api.MEM)
+    pending = [k for k,v in checks.items() if v['missing']]
+    if args.manage:
+        status = dict(time=now.isoformat(),pending=pending,tracks=checks,running=args.running)
+        status['errors'] = manage(now,status)
+        api.save(HOME/'management.json',status)
+        print(json.dumps(status))
+        return int(bool(status['errors']))
+    status = recovery(now,api.SLOT,pending,args.running,read(STATUS))
+    status['tracks'] = checks
+    status['diagnostics'] = diagnostics(api.SLOT,api.MEM)
+    management = read(HOME/'management.json')
+    status['management_errors'] = management.get('errors',{})
+    if not management or now-dt.datetime.fromisoformat(management['time'])>dt.timedelta(hours=1):
+        status['management_errors']['heartbeat'] = 'No management update in the last hour'
+    status['nightly'] = read(HOME/'nightly'/api.TODAY/'study.json')
+    api.save(STATUS,status)
+    print(json.dumps(status))
+    if status['restart']:
+        return 10
+    exhausted = status['nightly'].get('attempts',0)>=2 and not status['nightly'].get('complete')
+    return int(bool(pending and not args.running and status['restarts']>=2)
+               or bool(status['management_errors']) or exhausted)
+
+
+if __name__=='__main__':
+    raise SystemExit(main())

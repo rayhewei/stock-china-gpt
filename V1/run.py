@@ -143,7 +143,7 @@ def _ticker(args):
 
 def evaluate_market(frames,days,seeds=(),candidates=None,workers=None):
     jobs = ((code,frame,days,seeds,candidates) for code,frame in frames.items())
-    workers = workers or min(4,os.cpu_count() or 1)
+    workers = workers or min(4,os.cpu_count() or 1,max(1,int(os.environ.get('V1_WORKERS',4))))
     if workers==1:
         return pd.DataFrame(r for job in jobs for r in _ticker(job))
     with ProcessPoolExecutor(workers) as pool:

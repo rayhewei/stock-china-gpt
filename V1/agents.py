@@ -29,7 +29,7 @@ on sessions 2-5, no locked entries. Precision on non-overlapping calls. Ignore a
 Use only provided context unless explicitly asked for public web research. No shell, file operations,
 external messages, broker actions or other tools. Answer in English, under 110 words."""
 ROLES = [
- ('director','Prioritize one falsifiable hypothesis addressing failure categories. Use recent candle lessons to suggest complementary quantitative filters. Avoid repeating previous experiments.'),
+ ('director','Use management focus and your assigned specialty if available. Prioritize one falsifiable hypothesis addressing failure categories. Use recent candle lessons to suggest complementary quantitative filters. Avoid repeating previous experiments.'),
  ('market','Use web search only for public evidence about this hypothesis, preferably primary sources or academic research. Include a direct URL and limits. Never send internal records to search. If search fails mark unverified.'),
  ('quant','Refine the director hypothesis without changing its mechanism. Design a causal feature combination addressing the evidence. Explain expected sign, interaction, and what would falsify it.'),
  ('engineer','Preserve the quant hypothesis and all directional signs. Write 8 distinct Python arithmetic scoring expressions with high scores first. Explore meaningful feature interactions and ablations. Return ONLY a JSON array of 8 expression strings, no markdown. Each expression must be short. Use 2-8 features, numeric constants between -5 and 5, parentheses and + - * only, max 35 AST nodes. No calls, division or powers.'),
@@ -37,6 +37,15 @@ ROLES = [
  ('reviewer','Review the selected engineer formula in light of all trials and multiple testing. Reject if the formula contradicts the quant hypothesis. Independently audit code and results for leakage, selection bias, weak breadth and regime sensitivity. Return JSON only {"approve":true or false,"reason":"brief audit"}. Approval only authorizes prospective shadow testing.'),
  ('evolution','Evaluate experiment and reviewer evidence. Return JSON only {"advance":true or false,"lesson":"specific next experiment and rationale"}. Advance only for shadow evaluation, never for immediate alerts.')]
 DESC = 'Training z-scored clipped features in order: '+FEATURES+'. day/week/month=1/5/20-day returns, fast/slow=5/20-day volatility, volume=log volume ratio to prior 20d, peak=close vs prior 20d high, finish=close location, span=normalized range, body=intraday return, surge/drop=10d max/min daily return. Cutoffs fitted pre-2026. 2026 has been reused for exploration.'
+
+
+def assignment():
+    path = HERE/'state'/'supervisor'/'plan.json'
+    if not path.exists():
+        return {}
+    plan = json.loads(path.read_text(encoding='utf8'))
+    age = dt.datetime.now(SHANGHAI)-dt.datetime.fromisoformat(plan['time'])
+    return plan if dt.timedelta(0)<=age<dt.timedelta(hours=26) else {}
 
 
 def ask(role,task,context):
@@ -96,6 +105,8 @@ def candle_cycle():
     folder.mkdir(parents=True,exist_ok=True)
     file = folder/(stamp+'.json')
     state = json.loads(file.read_text(encoding='utf8')) if file.exists() else {}
+    from snapshots import current
+    state = current(sys.modules[__name__],file,state)
     if state.get('complete'):
         return
     parent = MEM/(stamp+'.json')
@@ -136,6 +147,8 @@ def cycle():
     MEM.mkdir(exist_ok=True)
     file = MEM/(SLOT.strftime('%Y-%m-%d-%H%M')+'.json')
     record = json.loads(file.read_text(encoding='utf8')) if file.exists() else {}
+    from snapshots import current
+    record = current(sys.modules[__name__],file,record)
     if record.get('complete'):
         return
     if not record:
@@ -159,13 +172,16 @@ def cycle():
         record['combined_lessons'] = [json.loads(f.read_text(encoding='utf8')).get('meta_learning') for f in combined]
         record['discovery_lessons'] = [json.loads(f.read_text(encoding='utf8')).get('evolution') for f in discoveries]
         save(file,record)
+    if 'director' not in record:
+        record['management'] = assignment()
+        save(file,record)
     tasks = dict(ROLES)
     for role,task in ROLES:
         if role in record:
             continue
         if role=='engineer' and 'candidates' not in record:
             evidence = json.dumps(record,ensure_ascii=False)
-            with ThreadPoolExecutor(2) as pool:
+            with ThreadPoolExecutor(record.get("management",{}).get("parallel",2)) as pool:
                 pending = {k:pool.submit(ask,k,tasks[k],evidence) for k in ('experiment','engineer') if k not in record}
                 if 'experiment' in pending:
                     plan = json.loads(pending['experiment'].result())
@@ -216,7 +232,30 @@ def cycle():
     print(record['decision'])
 
 
+def research(plan):
+    import discovery, synthesis, traceback
+    api = sys.modules[__name__]
+    jobs = dict(quant=cycle,candles=candle_cycle,discovery=lambda: discovery.daily(api),
+                synthesis=lambda: synthesis.daily(api))
+    # Preserve prerequisites. On recovery move an independent pending job first.
+    if plan.get('priority')=='discovery' and (MEM/'discovery'/(TODAY+'.json')).exists():
+        jobs = {'discovery':jobs.pop('discovery'),**jobs}
+    elif plan.get('priority')=='candles' and (MEM/'candles'/(SLOT.strftime('%Y-%m-%d-%H%M')+'.json')).exists():
+        jobs = {'candles':jobs.pop('candles'),**jobs}
+    failures = []
+    for name,job in jobs.items():
+        try:
+            job()
+        except Exception:
+            traceback.print_exc()
+            failures.append(name)
+    if failures:
+        raise RuntimeError('Incomplete tracks: '+','.join(failures))
+
+
 if __name__=='__main__':
+    plan = assignment()
+    os.environ['V1_WORKERS'] = str(plan.get('workers',4))
     if '--refresh' in sys.argv:
         for script in ['fetch.py','run.py']:
             subprocess.run([sys.executable,str(HERE/script)],check=True,cwd=ROOT)
@@ -228,15 +267,4 @@ if __name__=='__main__':
             gpu_status = subprocess.run([sys.executable,str(HERE/'gpu_transformer.py')],cwd=ROOT)
             if gpu_status.returncode:
                 print('GPU research unavailable',flush=True)
-    try:
-        cycle()
-    finally:
-        try:
-            candle_cycle()
-        finally:
-            try:
-                import discovery
-                discovery.daily(sys.modules[__name__])
-            finally:
-                import synthesis
-                synthesis.daily(sys.modules[__name__])
+    research(plan)

@@ -9,7 +9,7 @@ std(x,n), highest(x,n), lowest(x,n), rank(x,n), corr(x,y,n). n is a literal inte
 rank gives trailing percentile. Every expression needs a rolling operation. Max 220 characters,
 12 calls, no assignments, other names, comparisons, or code. Division by zero produces missing."""
 TASKS = {
-'gap_analyst': """Act as Knowledge Gap Analyst. Examine failures and past experiments. Identify a genuinely untested mechanism beyond candle patterns and existing static indicators. On monthly reviews also audit structural limitations. Return JSON only {"gap":"...","falsification":"...","missing_data":"..."}.""",
+'gap_analyst': """Act as Knowledge Gap Analyst. Consider your assigned management specialty. Examine failures and past experiments. Identify a genuinely untested mechanism beyond candle patterns and existing static indicators. On monthly reviews also audit structural limitations. Return JSON only {"gap":"...","falsification":"...","missing_data":"..."}.""",
 'research_explorer': """Act as Research Explorer. Use public web search for original research addressing the gap. Never search private data. Invent a new category with a causal OHLCV hypothesis testable locally. Propose another unconstrained idea requiring new data or tools for the backlog. Return JSON only {"category":"short_lower_snake_case","hypothesis":"...","source":"public URL or unverified","limits":"...","backlog":"..."}.""",
 'feature_engineer': """Act as Feature Engineer. Write three distinct executable time-series expressions for the proposed category, including one ablation. Preserve direction. Ignore the word limit for code. Return JSON only {"expressions":["...","...","..."],"explanation":"..."}.""",
 'research_architect': """Act as Research Architect. Before seeing outcomes, audit novelty, feasibility and alignment with the proposal. Choose scope breakout for training top quintile within frozen breakouts or standalone for ordinary fitted cutoffs. First expression is primary. Choose one common stress period (recent=90 days, early=H1 2026, late=H2 2026). Reject duplicate categories or invalid proxies. Return JSON only {"admit":true or false,"scope":"standalone" or "breakout","stress":"recent","reason":"...","next":"..."}.""",
@@ -26,6 +26,8 @@ def prepare(api,folder):
     folder.mkdir(parents=True,exist_ok=True)
     path = folder/(api.TODAY+'.json')
     state = read(path)
+    from snapshots import current
+    state = current(api,path,state)
     if not state:
         past = [read(f) for f in sorted(folder.glob('????-??-??.json'))]
         latest = {}
@@ -34,7 +36,7 @@ def prepare(api,folder):
             if files:
                 previous = read(files[-1])
                 latest[label] = [previous.get('engineer'),previous.get('evolution')]
-        state = dict(date=api.TODAY,model=api.MODEL,slot=api.SLOT.hour,latest=latest,
+        state = dict(management=api.assignment(),date=api.TODAY,model=api.MODEL,slot=api.SLOT.hour,latest=latest,
                      monthly_audit=not any(r['date'][:7]==api.TODAY[:7] for r in past),
                      categories=sorted({r.get('research_explorer',{}).get('category','') for r in past})[-100:],
                      prior=[(r.get('research_explorer',{}).get('category'),r.get('decision'),r.get('evolution')) for r in past[-12:]],

@@ -43,6 +43,8 @@ def prepare(api):
     folder.mkdir(parents=True,exist_ok=True)
     path = folder/(api.TODAY+'.json')
     state = load(path) if path.exists() else {}
+    from snapshots import current
+    state = current(api,path,state)
     if not state:
         pool,lessons = inputs(api.MEM)
         if len(pool)<3:
