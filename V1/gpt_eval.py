@@ -77,20 +77,21 @@ def paired_interval(comparison):
     return np.quantile(diff[idx].mean(axis=1),[.025,.975]).tolist()
 
 
-def evaluate(frames,calendar,out,*,freeze=False):
+def evaluate(frames,calendar,out,*,freeze=False,models=None,scorer=score_frame,dest=DEST):
     from run import evaluate_masks
     out.mkdir(parents=True,exist_ok=True)
-    models = {n:weights(n) for n in NAMES}
+    if models is None:
+        models = {n:weights(n) for n in NAMES}
     if freeze:
         # Fixed top 1% of pooled 2025 scores. No target or 2026 data in this fit.
-        val = [score_frame(d[d.date<TEST],models,CUTOFF)[1] for d in frames.values()]
+        val = [scorer(d[d.date<TEST],models,CUTOFF)[1] for d in frames.values()]
         limits = {n:float(np.quantile(np.concatenate([s[n] for s in val if s]),.99)) for n in NAMES}
-        (DEST/'limits.json').write_text(json.dumps(limits,indent=2)+'\n')
+        (dest/'limits.json').write_text(json.dumps(limits,indent=2)+'\n')
     else:
-        limits = json.loads((DEST/'limits.json').read_text())
+        limits = json.loads((dest/'limits.json').read_text())
     events,latest,errors,panel = [],[],[],[]
     for code,d in frames.items():
-        idx,scores = score_frame(d,models,TEST)
+        idx,scores = scorer(d,models,TEST)
         if not len(idx):
             continue
         mature = calendar.get_indexer(d.date)[idx]+5<len(calendar)

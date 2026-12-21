@@ -90,3 +90,22 @@ python V1/gpt_eval.py
 ```
 
 The checkpoints directory stores generative.npz before fine-tuning, pretrained.npz and scratch.npz after training, training.json and limits.json. The portable scorer loads arrays without pickle. See summary.json for aggregate results, signals.csv for threshold outcomes, equal_budget.csv for matched selections and latest_research.csv for the latest research scores.
+
+## Local RTX 3060 Financial Transformer
+
+This local experiment uses the NVIDIA GeForce RTX 3060 Laptop GPU through CUDA. V1/gpu_transformer.py requires that device and exits on missing CUDA support. V1/setup_gpu.ps1 installs the Windows Python 3.12 CUDA wheel in V1/state/cu118, separate from the CPU runtime. The existing NumPy and pandas environment is required. No system driver installation is performed.
+
+From the project root, run the following in PowerShell to set up a new machine and train the paired models.
+
+```powershell
+$python = Join-Path $HOME '.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe'
+& ./V1/setup_gpu.ps1
+& $python V1/gpu_transformer.py --train --batch 256 --epochs 2
+& $python V1/gpu_transformer.py
+```
+
+This model uses 60 bars, two causal attention blocks, four heads and width 64. Training holds the tensor dataset on the GPU, uses FP16 autocast, FP32 parameters and gradient scaling. One copy first learns next-bar return, range and volume classes. The second copy starts supervised training from the same original initialization. Both use the V1 five-session outcome, 2015–2024 training, pooled 2025 score thresholds and exploratory evaluation from 2026. Architecture and context differ from the original CPU model, so their performance difference cannot be attributed to GPU hardware.
+
+A training run creates a timestamped folder under V1/state/financial_transformer and promotes it to the local current checkpoint only after evaluation. To revert, restore the previous folder name in current.txt. The existing Windows research task scores that checkpoint after each refresh. If GPU scoring fails, unrelated research continues. Retraining is explicit. GPU output stays local under V1/out/financial_transformer and feeds the director only when dates match. GitHub and Slack continue using their existing eligibility checks.
+
+hardware.json records the selected hardware and a same-model FP32 timing comparison on 256 resident sequences. Timings exclude data preparation and transfers. The benchmark checks CPU and GPU outputs and causal prefix invariance. training.json records training losses, runtime and peak tensor memory. summary.json reports the threshold and five-picks-per-day comparisons. latest_research.csv contains unapproved research scores.

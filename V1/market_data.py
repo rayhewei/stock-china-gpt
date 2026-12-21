@@ -43,14 +43,14 @@ def targets(d,calendar):
     return (tradable & (10*peak>11*entry)).to_numpy()[calendar.get_indexer(d.date)]
 
 
-def training_blocks(d,calendar):
+def training_blocks(d,calendar,length=LENGTH):
     # Never compute a training label from a bar in the validation or test period.
     train = calendar[calendar<CUTOFF]
     d = d[d.date<CUTOFF]
-    if len(d)<LENGTH+1:
+    if len(d)<length+1:
         return
     x,t = features(d)
     y = targets(d,train)
     valid = (train.get_indexer(d.date)+5<len(train)) & (d.volume.to_numpy()>0)
-    n = ((len(d)-1)//LENGTH)*LENGTH
-    return tuple(a[:n].reshape((-1,LENGTH)+a.shape[1:]) for a in (x,t[1:],y,valid))
+    n = ((len(d)-1)//length)*length
+    return tuple(a[:n].reshape((-1,length)+a.shape[1:]) for a in (x,t[1:],y,valid))

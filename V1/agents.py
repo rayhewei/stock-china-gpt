@@ -147,6 +147,11 @@ def cycle():
             summary = json.loads(gpt.read_text())
             if summary['asof']==json.loads(record['metrics']['summary.json'])['asof']:
                 record['generative_comparison'] = summary
+        gpu = HERE/'out'/'financial_transformer'/'summary.json'
+        if gpu.exists():
+            summary = json.loads(gpu.read_text())
+            if summary['asof']==json.loads(record['metrics']['summary.json'])['asof']:
+                record['gpu_comparison'] = summary
         past = sorted((MEM/'candles').glob('*.json'))[-3:]
         record['candle_lessons'] = [json.loads(f.read_text(encoding='utf8')).get('evolution') for f in past]
         discoveries = sorted((MEM/'discovery').glob('????-??-??.json'))[-3:]
@@ -219,6 +224,10 @@ if __name__=='__main__':
         status = subprocess.run([sys.executable,str(HERE/'gpt_eval.py')],cwd=ROOT)
         if status.returncode:
             print('Generative research unavailable',flush=True)
+        if (HERE/'state'/'financial_transformer'/'current.txt').exists():
+            gpu_status = subprocess.run([sys.executable,str(HERE/'gpu_transformer.py')],cwd=ROOT)
+            if gpu_status.returncode:
+                print('GPU research unavailable',flush=True)
     try:
         cycle()
     finally:
