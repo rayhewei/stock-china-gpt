@@ -25,14 +25,14 @@ def _logits(x, y, train, penalty):
     return design @ beta
 
 
-def _cutoff(score, y, train, valid):
+def _cutoff(score, y, train, valid, horizon=HORIZON):
     """Compare training quantiles by conservative validation precision."""
     best, cutoff = -1, np.inf
     for threshold in np.quantile(score[train], [.99, .975, .95, .90]):
         # Thin overlapping outcomes so one rally cannot count as five wins.
-        last, n, hits = -HORIZON, 0, 0
+        last, n, hits = -horizon, 0, 0
         for i in np.flatnonzero(valid & (score >= threshold)):
-            if i - last >= HORIZON:
+            if i - last >= horizon:
                 last = i
                 n += 1
                 hits += int(y[i])
@@ -45,14 +45,14 @@ def _cutoff(score, y, train, valid):
     return cutoff
 
 
-def _targets(o, h, l, v, end):
-    """Buy on t+1, then test the highs on t+2 through t+5 (T+1)."""
-    # Prices have three decimal places. Compare integers for strict >10%.
-    high = (h.iloc[:end] * 1000).round().rolling(HORIZON - 1).max().shift(-HORIZON)
+def _targets(o, h, l, v, end, horizon=HORIZON):
+    """Buy on t+1, then test the highs on t+2 through the horizon (T+1)."""
+    # Prices have three decimal places. Compare integers for strict thresholds.
+    high = (h.iloc[:end] * 1000).round().rolling(horizon - 1).max().shift(-horizon)
     entry = (o.iloc[:end] * 1000).round().shift(-1)
     tradable = ((h.iloc[:end] > l.iloc[:end]) & (v.iloc[:end] > 0)).shift(-1, fill_value=False)
     y = np.zeros(len(o), dtype=bool)
-    y[:end] = (tradable & (10 * high > 11 * entry)).to_numpy()
+    y[:end] = (tradable & (100 * high > (115 if horizon==10 else 110) * entry)).to_numpy()
     return y
 
 
@@ -76,7 +76,7 @@ def signals(df, seed=None, expression=None, *, candidates=None):
     return result
 
 
-def _signals(df, seed=None, expression=None, *, candidates=None):
+def _signals(df, seed=None, expression=None, *, candidates=None, horizon=HORIZON):
     """Return {name: Boolean Series} for chronological daily bars of one ticker.
 
     True at close t targets an entry at open t+1. Training uses 2015–2022
@@ -117,12 +117,12 @@ def _signals(df, seed=None, expression=None, *, candidates=None):
     ])
     idx = np.arange(len(d))
     usable = np.isfinite(raw).all(axis=1) & (v.to_numpy() > 0)
-    train = usable & (idx + HORIZON < split)
-    valid = usable & (idx >= split) & (idx + HORIZON < end)
+    train = usable & (idx + horizon < split)
+    valid = usable & (idx >= split) & (idx + horizon < end)
     if train.sum() < 100 or valid.sum() < 50:
         return result
 
-    y = _targets(o, h, l, v, end)
+    y = _targets(o, h, l, v, end, horizon)
     if np.unique(y[train]).size < 2:
         return result
 
@@ -169,7 +169,7 @@ def _signals(df, seed=None, expression=None, *, candidates=None):
             cutoff = np.quantile(score[ref],.8)
             finite = finite & breakout
         else:
-            cutoff = _cutoff(score, y, train & finite, valid & finite)
+            cutoff = _cutoff(score, y, train & finite, valid & finite, horizon)
         if name=='breakout':
             breakout = score>=cutoff
         result[name].iloc[len(df) - len(d):] = usable & finite & (idx >= end) & (score >= cutoff)

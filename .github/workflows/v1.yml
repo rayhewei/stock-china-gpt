@@ -49,8 +49,11 @@ jobs:
       - run: python -m unittest discover -s V1
       - run: python V1/fetch.py
       - run: python V1/run.py "$MODE"
+      - run: python V1/run.py "$MODE" --ten
       - id: summary
-        run: echo "count=$(jq .alerts V1/out/summary.json)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "count=$(jq .alerts V1/out/summary.json)" >> "$GITHUB_OUTPUT"
+          echo "ten=$(jq .alerts V1/out/10d15/summary.json)" >> "$GITHUB_OUTPUT"
       - name: Score generative research models
         continue-on-error: true
         run: python V1/gpt_eval.py
@@ -65,11 +68,18 @@ jobs:
           SLACK_CHANNEL: ${{ vars.SLACK_CHANNEL }}
           SLACK_TEAM: ${{ vars.SLACK_TEAM }}
 
+      - if: env.MODE == 'daily' && fromJSON(steps.summary.outputs.ten) > 0
+        run: python V1/notify.py --ten
+        env:
+          SLACK: ${{ secrets.SLACK }}
+          SLACK_CHANNEL: ${{ vars.SLACK_CHANNEL }}
+          SLACK_TEAM: ${{ vars.SLACK_TEAM }}
+
       - if: env.MODE == 'nightly'
         run: |
           git config user.name github-actions[bot]
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add V1/registry.json
+          git add V1/registry.json V1/registry_10d15.json
           git diff --cached --quiet || (git commit -m "V1 nightly model review" && git push)
 
 

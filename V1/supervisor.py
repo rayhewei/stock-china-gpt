@@ -159,6 +159,9 @@ def manage(now,status):
     if reports:
         with reports[-1].open(encoding='utf8') as f:
             evidence['last_gpu_study'] = list(csv.DictReader(f))
+    ten = api.HERE/'out'/'10d15'
+    if (ten/'rolling_methods.csv').exists() and read(ten/'summary.json').get('asof')==evidence['close'].get('asof'):
+        evidence['separate_10_sessions_over_15pct'] = (ten/'rolling_methods.csv').read_text()[:1000]
     evidence['management'] = {}
     evidence['diagnostics'] = diagnostics(api.SLOT,api.MEM)
     history = sorted((HOME/'organization').glob('*.json'))

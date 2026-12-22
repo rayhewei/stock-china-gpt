@@ -259,6 +259,7 @@ if __name__=='__main__':
     if '--refresh' in sys.argv:
         for script in ['fetch.py','run.py']:
             subprocess.run([sys.executable,str(HERE/script)],check=True,cwd=ROOT)
+        subprocess.run([sys.executable,str(HERE/'run.py'),'check','--ten'],check=True,cwd=ROOT)
         # Experimental model errors must not suppress the independent research tracks.
         status = subprocess.run([sys.executable,str(HERE/'gpt_eval.py')],cwd=ROOT)
         if status.returncode:

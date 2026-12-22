@@ -57,31 +57,32 @@ def evaluate(code,d,calendar,seeds,*,candidates=None):
     yield from evaluate_masks(code,d,calendar,maps)
 
 
-def evaluate_masks(code,d,calendar,maps):
+def evaluate_masks(code,d,calendar,maps,horizon=5):
+    factor = {5:110,10:115}[horizon]
     days = d.date.to_numpy()
     ix = calendar.get_indexer(days)
     data = d.set_index('date').reindex(calendar)
     op,hi,lo,cl,vol = (data[k].to_numpy() for k in ['open','high','low','close','volume'])
     for name,mask in maps.items():
-        last = -5
+        last = -horizon
         for i in ix[mask.to_numpy()]:
-            if name!='union' and i-last < 5:
+            if name!='union' and i-last < horizon:
                 continue
             last = i
-            row = dict(code=code,method=name,date=calendar[i],close=cl[i],target=(round(cl[i]*100)*11//10+1)/100)
-            if i+5 >= len(calendar):
+            row = dict(code=code,method=name,date=calendar[i],close=cl[i],target=(round(cl[i]*100)*factor//100+1)/100)
+            if i+horizon >= len(calendar):
                 yield dict(row,status='pending')
                 continue
             entry = op[i+1]
             ok = vol[i+1]>0 and hi[i+1]>lo[i+1]
-            window = hi[i+1:i+6]
-            price_hit = bool((np.rint(window*1000)*10 > round(cl[i]*1000)*11).any())
-            sellable = np.flatnonzero((np.rint(window[1:]*1000)*10 > np.rint(entry*1000)*11) & (vol[i+2:i+6]>0))
+            window = hi[i+1:i+horizon+1]
+            price_hit = bool((np.rint(window*1000)*100 > round(cl[i]*1000)*factor).any())
+            sellable = np.flatnonzero((np.rint(window[1:]*1000)*100 > np.rint(entry*1000)*factor) & (vol[i+2:i+horizon+1]>0))
             hit = bool(ok and len(sellable))
             peak = np.nanmax(window[1:],initial=0)
             reason = ('hit' if hit else 'no_entry' if not ok else 'missing_bar' if np.isnan(window).any()
                       else 'flat_or_down' if peak<=entry else 'below_threshold')
-            yield dict(row,status=reason,entry=entry,end=calendar[i+5],hit=int(hit),price_hit=int(price_hit),
+            yield dict(row,status=reason,entry=entry,end=calendar[i+horizon],hit=int(hit),price_hit=int(price_hit),
                        first_hit=calendar[i+2+sellable[0]] if hit else '',peak_return=peak/entry-1 if ok and peak else None)
 
 
@@ -137,12 +138,19 @@ def research(reg,events,asof):
 
 
 def _ticker(args):
-    code,frame,days,seeds,candidates = args
+    code,frame,days,seeds,candidates,horizon = args
+    if horizon==10:
+        from models import _signals
+        maps = _signals(frame,horizon=10)
+        for seed in seeds:
+            name = f'challenger_{seed}'
+            maps[name] = _signals(frame,seed,horizon=10)[name]
+        return list(evaluate_masks(code,frame,days,maps,10))
     return list(evaluate(code,frame,days,seeds,candidates=candidates))
 
 
-def evaluate_market(frames,days,seeds=(),candidates=None,workers=None):
-    jobs = ((code,frame,days,seeds,candidates) for code,frame in frames.items())
+def evaluate_market(frames,days,seeds=(),candidates=None,workers=None,horizon=5):
+    jobs = ((code,frame,days,seeds,candidates,horizon) for code,frame in frames.items())
     workers = workers or min(4,os.cpu_count() or 1,max(1,int(os.environ.get('V1_WORKERS',4))))
     if workers==1:
         return pd.DataFrame(r for job in jobs for r in _ticker(job))
@@ -151,7 +159,13 @@ def evaluate_market(frames,days,seeds=(),candidates=None,workers=None):
 
 
 def main():
-    OUT.mkdir(exist_ok=True)
+    global OUT, REG, FORMULAS
+    ten = '--ten' in sys.argv
+    if ten:
+        OUT = HERE/'out'/'10d15'
+        REG = HERE/'registry_10d15.json'
+        FORMULAS = {}  # Five-day agent proposals have separate validation.
+    OUT.mkdir(exist_ok=True,parents=True)
     reg = json.loads(REG.read_text()) if REG.exists() else dict(pool={},shadow={},active={},paused={})
     if MODE=='nightly':
         seen = reg.setdefault('reviewed_formulas',[])
@@ -169,7 +183,7 @@ def main():
     coverage = sum(d.date.iloc[-1]==asof for d in frames.values())
     if coverage < .95*len(frames):
         raise RuntimeError('partial market snapshot')
-    rows = evaluate_market(frames,calendar,seeds)
+    rows = evaluate_market(frames,calendar,seeds,horizon=10 if ten else 5)
     rows.to_csv(OUT/'signals.csv',index=False)
     done = rows.dropna(subset=['hit']).copy()
     done[['hit','price_hit']] = done[['hit','price_hit']].astype(int)
@@ -202,7 +216,7 @@ def main():
     alerts = live[live.alert]
     alerts.to_csv(OUT/'alerts.csv',index=False)
     print('latest',len(live),'qualified',len(alerts))
-    (OUT/'summary.json').write_text(json.dumps(dict(asof=asof,coverage=coverage,total=len(frames),alerts=len(alerts))))
+    (OUT/'summary.json').write_text(json.dumps(dict(asof=asof,coverage=coverage,total=len(frames),alerts=len(alerts),horizon=10 if ten else 5,threshold_pct=15 if ten else 10)))
     if MODE=='daily' and asof!=str(NOW):
         print('No fresh close. Notifications suppressed.')
 

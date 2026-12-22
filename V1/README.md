@@ -135,3 +135,9 @@ hardware.json records the selected hardware and a same-model FP32 timing compari
 From V1 with the local CUDA environment, run `python architecture_study.py` and then `python architecture_eval.py`. The first command trains all seven configurations twice, replacing study weights under state/architecture_study. Use --resume only after an interrupted run with identical data and settings. The evaluator requires all fourteen checkpoints plus checkpoints/pretrained.npz. It writes metrics.csv and daily.csv under out/architecture_study. Neither command changes the current model or sends alerts.
 
 See [the December 2026 comparison](architecture_results.md) for the protocol and findings.
+
+## Ten-session forecasts
+
+Run `python V1/run.py check --ten` from the repository root. Local refresh and GitHub run this category alongside the five-session forecast. It refits breakout, pullback, reversal and logistic signals with ten-bar labels and ten-session spacing. The close generates a signal. The next tradable entry must be the following session's open, with positive volume and a non-locked range. A hit requires a positive-volume high strictly above 115% of that open on sessions 2–10. The price_hit column separately measures moves from signal close on sessions 1–10. The target column is a close-based reference. Missing or locked entries count as misses after maturity.
+
+Reports live under V1/out/10d15. Nightly generated challengers and method pauses use registry_10d15.json. Five-day LLM proposals and neural checkpoints stay separate. Daily Slack messages require a fresh close, an eligible method with at least 30 signal dates and a Wilson lower bound above 90%, and more than 90% precision across at least ten completed stock-method calls.

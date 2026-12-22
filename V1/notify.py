@@ -8,8 +8,11 @@ import re
 from urllib.request import Request, urlopen
 
 
-def main():
+def main(ten=False):
     out = Path(__file__).resolve().parent/'out'
+    if ten:
+        out = out/'10d15'
+    horizon,threshold = (10,15) if ten else (5,10)
     url = os.getenv('SLACK','').strip().strip(chr(34)+chr(39))
     if url.startswith('{'):
         try:
@@ -44,7 +47,7 @@ def main():
     with (out/'alerts.csv').open() as f:
         rows = [r for r in csv.DictReader(f) if r['date']==today and r['alert']=='True']
     for i in range(0,len(rows),30):
-        lines = [f"V1 {today} 收盘观察，次日开盘买入，信号后第2至5交易日内涨超10%的研究信号。历史命中不代表未来收益。"]
+        lines = [f"V1 {today} 收盘观察，次日开盘买入，信号后第2至{horizon}交易日内涨超{threshold}%的研究信号。历史命中不代表未来收益。"]
         for r in rows[i:i+30]:
             lines.append(f"{r['code']} {r['method']} 收盘 {r['close']}，组合历史命中 {r['wins']}/{r['n']}")
         try:
@@ -60,6 +63,7 @@ def main():
 
 
 if __name__=='__main__':
-    main()
+    import sys
+    main('--ten' in sys.argv)
 
 

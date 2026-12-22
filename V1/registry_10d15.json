@@ -1,0 +1,16 @@
+{
+  "active": {},
+  "month": "2026-12",
+  "paused": {
+    "breakout": "2026-12",
+    "logistic": "2026-12",
+    "pullback": "2026-12",
+    "reversal": "2026-12"
+  },
+  "pool": {
+    "20261222": 0.30936123009876026
+  },
+  "reviewed_formulas": [],
+  "shadow": {},
+  "week": "2026-52"
+}
