@@ -302,4 +302,5 @@ if __name__=='__main__':
             gpu_status = subprocess.run([sys.executable,str(HERE/'gpu_transformer.py')],cwd=ROOT)
             if gpu_status.returncode:
                 print('GPU research unavailable',flush=True)
+        subprocess.run([sys.executable,str(HERE/'forward.py')],cwd=ROOT,check=True)
     research(plan)

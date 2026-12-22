@@ -146,6 +146,15 @@ def diagnostics(slot,mem):
             if token in text]
 
 
+def retry_available(row,chief):
+    attempts = row.get('attempts',0)
+    if attempts<4:
+        return True
+    # One recovery probe after a later successful call proves connectivity returned.
+    return (attempts==4 and 'timed out' in row.get('error','') and 'result' in chief
+            and chief.get('time','')>row.get('time',''))
+
+
 def manage(now,status):
     folder = HOME/'reviews'
     folder.mkdir(parents=True,exist_ok=True)
@@ -165,6 +174,9 @@ def manage(now,status):
     study = read(api.HERE/'out'/'context'/'summary.json')
     if study and study['asof']==evidence['close'].get('asof'):
         evidence['context_study'] = study
+    forward = read(api.HERE/'out'/'forward'/'summary.json')
+    if forward and forward['asof']==evidence['close'].get('asof'):
+        evidence['prospective_only'] = forward
     evidence['management'] = {}
     evidence['diagnostics'] = diagnostics(api.SLOT,api.MEM)
     history = sorted((HOME/'organization').glob('*.json'))
@@ -175,13 +187,15 @@ def manage(now,status):
     errors = {}
     cooldown = HOME/'quota.json'
     retry = read(cooldown).get('retry_after',0)
-    for role,period in periods(now,bool(status['pending'])).items():
+    schedule = periods(now,bool(status['pending']))
+    chief = read(folder/(schedule['chief_supervisor']+'-chief_supervisor.json'))
+    for role,period in schedule.items():
         path = folder/(period+'-'+role+'.json')
         row = read(path)
         if 'result' not in row and now.timestamp()<retry:
             errors[role] = 'Management quota cooldown'
             continue
-        if ('result' not in row and row.get('attempts',0)<4
+        if ('result' not in row and retry_available(row,chief)
                 and now.timestamp()>=row.get('retry_after',0)):
             row.update(model=api.MODEL,attempts=row.get('attempts',0)+1,time=now.isoformat())
             api.save(path,row)
