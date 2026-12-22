@@ -23,7 +23,7 @@ TASKS = {
     'organization_architect': 'Review division of labor. Choose two different specialties for the director and gap analyst. Replace redundant specialties. Propose a missing role and justify any retirement. Add "director" and "gap_analyst" to JSON using only '+str(SPECIALTIES),
     'resource_manager': 'Allocate CPU workers, parallel LLM calls and one nightly GPU challenger based on evidence. Add integer "workers" (1-4), integer "parallel" (1-2), and "gpu" from '+str(GPU),
     'operations_manager': 'Diagnose gaps in workload completion. Recommend recovery and prioritize a track. Add "priority" from '+str(tuple(TRACKS)),
-    'chief_supervisor': 'Assign a new falsifiable research question to the next director. Target >90% prospective precision without weakening sample or validation rules. Use audit findings. Add "focus" from '+str(SPECIALTIES)
+    'chief_supervisor': 'Prioritize incremental information from breadth, sectors, earnings and selective abstention. Check coverage and uncertainty in context_study. Assign a new falsifiable research question to the next director. Target >90% prospective precision without weakening sample or validation rules. Use audit findings. Add "focus" from '+str(SPECIALTIES)
 }
 
 
@@ -162,6 +162,9 @@ def manage(now,status):
     ten = api.HERE/'out'/'10d15'
     if (ten/'rolling_methods.csv').exists() and read(ten/'summary.json').get('asof')==evidence['close'].get('asof'):
         evidence['separate_10_sessions_over_15pct'] = (ten/'rolling_methods.csv').read_text()[:1000]
+    study = read(api.HERE/'out'/'context'/'summary.json')
+    if study and study['asof']==evidence['close'].get('asof'):
+        evidence['context_study'] = study
     evidence['management'] = {}
     evidence['diagnostics'] = diagnostics(api.SLOT,api.MEM)
     history = sorted((HOME/'organization').glob('*.json'))

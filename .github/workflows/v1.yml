@@ -54,6 +54,9 @@ jobs:
         run: |
           echo "count=$(jq .alerts V1/out/summary.json)" >> "$GITHUB_OUTPUT"
           echo "ten=$(jq .alerts V1/out/10d15/summary.json)" >> "$GITHUB_OUTPUT"
+      - name: Compare regimes, peers and selective abstention
+        continue-on-error: true
+        run: python V1/context_study.py
       - name: Score generative research models
         continue-on-error: true
         run: python V1/gpt_eval.py

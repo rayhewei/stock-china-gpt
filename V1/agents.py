@@ -29,7 +29,7 @@ on sessions 2-5, no locked entries. Precision on non-overlapping calls. Ignore a
 Use only provided context unless explicitly asked for public web research. No shell, file operations,
 external messages, broker actions or other tools. Answer in English, under 110 words."""
 ROLES = [
- ('director','Use management focus and your assigned specialty if available. Prioritize one falsifiable hypothesis addressing failure categories. Use recent candle lessons to suggest complementary quantitative filters. Avoid repeating previous experiments.'),
+ ('director','Review context_study for market regimes, peers and abstention costs. Prefer new mechanisms over equivalent rankings. Use management focus and your assigned specialty if available. Prioritize one falsifiable hypothesis addressing failure categories. Use recent candle lessons to suggest complementary quantitative filters. Avoid repeating previous experiments.'),
  ('market','Use web search only for public evidence about this hypothesis, preferably primary sources or academic research. Include a direct URL and limits. Never send internal records to search. If search fails mark unverified.'),
  ('quant','Refine the director hypothesis without changing its mechanism. Design a causal feature combination addressing the evidence. Explain expected sign, interaction, and what would falsify it.'),
  ('engineer','Preserve the quant hypothesis and all directional signs. Write 8 distinct Python arithmetic scoring expressions with high scores first. Explore meaningful feature interactions and ablations. Return ONLY a JSON array of 8 expression strings, no markdown. Each expression must be short. Use 2-8 features, numeric constants between -5 and 5, parentheses and + - * only, max 35 AST nodes. No calls, division or powers.'),
@@ -75,6 +75,31 @@ def save(path, obj):
     tmp = path.with_suffix('.tmp')
     tmp.write_text(json.dumps(obj,indent=2,ensure_ascii=False)+'\n',encoding='utf8')
     tmp.replace(path)
+
+
+def novel(candidates,previous):
+    """Screen equivalent rankings, including rescaled and rearranged expressions."""
+    import numpy as np
+    from formula import score
+    x = np.random.default_rng(351).uniform(-4,4,(256,13))
+    def key(src):
+        y = score(src,x)
+        if np.ptp(y)==0:
+            return None
+        return tuple(np.argsort(y,kind='stable'))
+    seen = {None}
+    for old in previous:
+        try:
+            seen.add(key(old))
+        except (ValueError,SyntaxError):
+            continue
+    result = []
+    for src in candidates:
+        k = key(src)
+        if k not in seen:
+            result.append(src)
+            seen.add(k)
+    return result
 
 
 def parse_candidates(answer):
@@ -174,6 +199,11 @@ def cycle():
         save(file,record)
     if 'director' not in record:
         record['management'] = assignment()
+        context_path = HERE/'out'/'context'/'summary.json'
+        if context_path.exists():
+            study = json.loads(context_path.read_text())
+            if study['asof']==json.loads(record['metrics']['summary.json'])['asof']:
+                record['context_study'] = study
         save(file,record)
     tasks = dict(ROLES)
     for role,task in ROLES:
@@ -192,7 +222,9 @@ def cycle():
                 candidates = parse_candidates(pending['engineer'].result())
                 previous = {''.join(src.split()) for f in MEM.glob('*.json') if f!=file
                             for src in json.loads(f.read_text(encoding='utf8')).get('candidates',[])}
-                candidates = [src for src in candidates if ''.join(src.split()) not in previous]
+                fresh = novel(candidates,previous)
+                record['duplicate_rankings'] = len(candidates)-len(fresh)
+                candidates = fresh
                 if not candidates:
                     raise ValueError('all candidate formulas already tested')
                 record['candidates'] = candidates
@@ -260,6 +292,8 @@ if __name__=='__main__':
         for script in ['fetch.py','run.py']:
             subprocess.run([sys.executable,str(HERE/script)],check=True,cwd=ROOT)
         subprocess.run([sys.executable,str(HERE/'run.py'),'check','--ten'],check=True,cwd=ROOT)
+        if subprocess.run([sys.executable,str(HERE/'context_study.py')],cwd=ROOT).returncode:
+            print('Context study unavailable',flush=True)
         # Experimental model errors must not suppress the independent research tracks.
         status = subprocess.run([sys.executable,str(HERE/'gpt_eval.py')],cwd=ROOT)
         if status.returncode:
