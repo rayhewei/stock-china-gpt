@@ -56,7 +56,11 @@ def count(db,key):
 
 
 def post(db,role,day,channel,body,evidence,parent=None):
-    if role not in ROLES or channel not in CHANNELS:
+    if channel not in CHANNELS:
+        from .improvement import get
+        if role not in get(db,'channel/'+channel,[]):
+            raise PermissionError('Unassigned channel')
+    if role not in ROLES:
         raise PermissionError('Invalid role or channel')
     if channel=='supervisor-directives' and ROLES[role]!='management':
         raise PermissionError('Management only')
@@ -116,7 +120,8 @@ def brief(role,question,day):
         return []
     with connect() as db:
         direct = db.execute('SELECT p.* FROM posts p JOIN mentions m ON p.id=m.post WHERE role=? AND asof<=? ORDER BY id DESC LIMIT 2',(role,day))
-        docs = [dict(r) for r in direct]+search(db,role+' '+question[:160],day=day,limit=7)
+        from .improvement import routed
+        docs = routed(db,role,day)+[dict(r) for r in direct]+search(db,role+' '+question[:160],day=day,limit=7)
         chosen = {}
         for r in docs:
             if r['author']!=role:

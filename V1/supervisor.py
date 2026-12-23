@@ -125,7 +125,16 @@ def validate(role,obj):
             raise ValueError('invalid '+key)
     if role=='organization_architect' and obj['director']==obj['gap_analyst']:
         raise ValueError('duplicate specialties')
-    return {k:obj[k] for k in ['brief',*fields]}
+    valid = {k:obj[k] for k in ['brief',*fields]}
+    if role in ('organization_architect','chief_supervisor') and obj.get('engineering'):
+        request = obj['engineering']
+        if isinstance(request,str) and 8<=len(request.strip())<=500:
+            valid[role+'_request'] = request.strip()
+    if role=='chief_supervisor' and obj.get('relay'):
+        from collaboration.improvement import valid_relay
+        if valid_relay(obj['relay']):
+            valid['relay'] = obj['relay']
+    return valid
 
 
 def periods(now,failed):
@@ -206,6 +215,7 @@ def manage(now,status):
     if neural and neural['asof']==evidence['close'].get('asof'):
         evidence['exploratory_pair_support'] = neural
     evidence['organization'] = organization.TEAMS
+    evidence['workflow_review'] = read(HOME/'workflows.json')
     evidence['collaboration'] = board_status()
     if evidence['close'].get('asof'):
         day = evidence['close']['asof']
@@ -241,6 +251,14 @@ def manage(now,status):
             api.save(path,row)
             try:
                 task = TASKS[role]+'. Return only JSON with "brief" (under 65 words) and requested fields.'
+                if role in ('organization_architect','chief_supervisor'):
+                    task += (' Proactively identify missing collaboration infrastructure beyond existing routing. '
+                             'If needed include engineering as a concise implementation request with an acceptance test. '
+                             'Avoid repeating the existing backlog.')
+                if role=='chief_supervisor':
+                    task += (' When one department lacks useful evidence from another, optionally include '
+                             'relay with source, recipient and why. Use distinct research departments, '
+                             'never auditors, management or web roles. Relays last seven days.')
                 row['result'] = validate(role,json.loads(api.ask(role,task,json.dumps(evidence))))
                 row.pop('error',None)
             except Exception as exc:
@@ -312,6 +330,13 @@ def main():
         status = dict(time=now.isoformat(),pending=pending,tracks=checks,running=args.running)
         status['errors'] = manage(now,status)
         # Resume incomplete board exchanges when the main research runner is idle.
+        try:
+            from collaboration import improvement
+            state = improvement.tick(api,status,read(HOME/'audit.json'),read(PLAN))
+            api.save(HOME/'workflows.json',state)
+            status['workflow_trial'] = state.get('active')
+        except Exception as exc:
+            status['workflow_error'] = type(exc).__name__+': '+str(exc)[-200:]
         if not args.running and not status['errors']:
             try:
                 from collaboration import discussion
@@ -328,6 +353,9 @@ def main():
     status['diagnostics'] = diagnostics(api.SLOT,api.MEM)
     management = read(HOME/'management.json')
     status['management_errors'] = management.get('errors',{})
+    for key in ('workflow_error','collaboration_error'):
+        if key in management:
+            status['management_errors'][key] = management[key]
     if not management or now-dt.datetime.fromisoformat(management['time'])>dt.timedelta(hours=1):
         status['management_errors']['heartbeat'] = 'No management update in the last hour'
     status['nightly'] = read(HOME/'nightly'/api.TODAY/'study.json')

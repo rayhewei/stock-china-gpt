@@ -104,6 +104,12 @@ def step(day,name,action):
 
 
 def discussion(api,day):
+    from .improvement import assign
+    with b.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        route = assign(db,day)
+    team = route['team']
+    analyst,designer = team['analyst'],team['designer']
     frozen = experiments.snapshot(api.HERE/'out',day)
     context = org.read(frozen/'context'/'summary.json')
     comparisons = []
@@ -114,7 +120,7 @@ def discussion(api,day):
     conflict = [k for k in comparisons[0] if comparisons[0][k]*comparisons[1].get(k,0)<0]
     with b.connect() as db:
         q = b.post(db,'contradiction_analysis',day,'contradictions' if conflict else 'cross-team-collaboration',
-            '@regime_analyst Which regime or peer filter could explain the differences? '
+            f'@{analyst} Which regime or peer filter could explain the differences? '
             'Opposite signs: '+str(conflict)+'. Precision changes vs breakout (5 then 10 sessions): '+json.dumps(comparisons),
             'state/collaboration/snapshots/'+day+'/context/summary.json')
         context['previous_plans'] = [json.loads(r[0]) for r in db.execute('SELECT plan FROM tasks ORDER BY id DESC LIMIT 30')]
@@ -124,6 +130,7 @@ def discussion(api,day):
         context['definitions'] = 'strong_breadth >=55%, weak_breadth <40%, high_peer >=3%, top_decile strength >=.9'
         context['ten_history'] = [org.read(p).get('ten_engineer') for p in sorted((api.MEM/'ten').glob('*.json'))[-12:] if p.stem<=day]
     context['previous_results'] = [r for r in b.metrics().get('recent_results',[]) if r['asof']<=day]
+    context['assignment'] = dict(analyst=analyst,designer=designer,mission=team['mission'])
     context['avoid'] = 'Do not duplicate selective = expansion AND peer_strength AND relative_strength. Avoid implied or mutually exclusive conditions.'
     def ask(role,task):
         start = time.monotonic()
@@ -134,19 +141,19 @@ def discussion(api,day):
                 b.count(db,'llm_attempts')
                 db.execute("INSERT INTO stats VALUES('llm_seconds',?) ON CONFLICT(name) DO UPDATE SET total=total+excluded.total",
                            (round(time.monotonic()-start),))
-    answer = step(day,'reply',lambda:ask('regime_analyst','Answer the question and ask @research_synthesis to test one interaction. Use only allowed filters.'))
+    answer = step(day,'reply',lambda:ask(analyst,f'Follow the assignment. Answer the question and ask @{designer} to test one interaction. Use only allowed filters.'))
     with b.connect() as db:
-        reply = b.post(db,'regime_analyst',day,'cross-team-collaboration',answer,'post/'+str(q),q)
+        reply = b.post(db,analyst,day,team['channel'],answer,'post/'+str(q),q)
     context['reply'] = answer
     def proposal():
-        plan = json.loads(ask('research_synthesis','Respond to the analyst. Propose one NEW feasible AND interaction with a distinct testable rationale, avoiding previous_plans and ten_history. Use 2-4 distinct filters from filters. Return only JSON {"filters":["high_peer","nonstress"],"stress":"recent","rationale":"..."} with early, late or recent stress.'))
+        plan = json.loads(ask(designer,'Respond to the analyst. Propose one NEW feasible AND interaction with a distinct testable rationale, avoiding previous_plans and ten_history. Use 2-4 distinct filters from filters. Return only JSON {"filters":["high_peer","nonstress"],"stress":"recent","rationale":"..."} with early, late or recent stress.'))
         filters = org.choose(plan)
         if plan.get('stress') not in ('early','late','recent') or not isinstance(plan.get('rationale'),str) or not plan['rationale'].strip():
             raise ValueError('Invalid board proposal')
         return dict(filters=filters,stress=plan['stress'],rationale=plan['rationale'][:700])
     plan = step(day,'proposal',proposal)
     with b.connect() as db:
-        request = b.post(db,'research_synthesis',day,'experiment-requests',json.dumps(plan,ensure_ascii=False),'post/'+str(reply),reply)
+        request = b.post(db,designer,day,'experiment-requests',json.dumps(plan,ensure_ascii=False),'post/'+str(reply),reply)
     context['proposal'] = plan
     def moderate():
         vote = json.loads(ask('chief_supervisor','Moderate the proposed inexpensive offline replay only. Reject infeasible or redundant combinations. Approval never authorizes promotion. Return only JSON {"approve":true,"priority":2,"reason":"..."} with integer priority 1-3.'))
@@ -186,6 +193,10 @@ def cycle(api):
     try:
         outcome = step(day,'complete',lambda:discussion(api,day))
         task = experiments.run_one()
+        from .improvement import assess
+        with b.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            assess(db,day)
         print('Collaboration',day,outcome,'completed task',task,flush=True)
         return outcome
     finally:

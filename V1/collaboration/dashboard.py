@@ -65,6 +65,43 @@ def message(p):
         {link}<a href="/?thread={p['id']}">Thread →</a></footer></article>"""
 
 
+def workflow_view(db):
+    from .improvement import summary
+    state = summary(db)
+    def leads(team):
+        return esc((team['analyst']+' → '+team['designer']).replace('_',' ').title())
+    parts = ['<article><small>Current discussion leads</small><h2>'+leads(state['current'])+'</h2>'
+             '<p>One proposal per close. Two trial discussions alternate with two control discussions. '
+             'The trial must produce two distinct completed replays with at least 100 calls across 20 dates '
+             'for each target, outperform the control on completed usable replays and preserve average '
+             'precision and coverage against one usable control. Ties and missing comparisons revert. No prediction is promoted here.</p></article>']
+    for r in state['recent']:
+        plan = r['plan']
+        body = [f"<article><small>{esc(r['start'])} · {esc(r['state'].upper())}</small>",
+                '<h2>'+leads(plan)+'</h2>',esc(plan['problem']),'<h3>Assignment</h3>',esc(plan['mission']),
+                '<h3>Chief supervisor</h3>',esc(r['reason'])]
+        for item in r['rounds']:
+            outcome = item.get('outcome',{})
+            body.append('<p>'+esc(item['day']+' · '+item['arm']+' · '+outcome.get('state','in progress'))+'</p>')
+            for h,row in outcome.get('scores',{}).items():
+                body.append(f"<p>{esc(h)} sessions · {row['calls']} calls · {pct(row['precision'])} precision · {pct(row['coverage'])} coverage</p>")
+        if 'post' in r:
+            body.append(f"""<footer><a href="/?channel={esc(plan['channel'])}">#{esc(plan['channel'])} →</a></footer>""")
+        parts.append(''.join(body)+'</article>')
+    from .improvement import relays
+    from datetime import datetime
+    from .prospective import ZONE
+    for item in relays(db,datetime.now(ZONE).date().isoformat()):
+        parts.append('<article><small>Active relay until '+esc(item['until'])+'</small><h3>'+
+                     esc(item['source']+' → '+item['recipient'])+'</h3>'+esc(item['why'])+'</article>')
+    parts.append('<h2>Engineering requests</h2>')
+    for item in state['engineering']:
+        parts.append(f"<article><small>{esc(item['day'])} · {esc(item['state'])}</small><p>{esc(item['request'])}</p></article>")
+    if not state['engineering']:
+        parts.append('<p>No requests recorded yet.</p>')
+    return ''.join(parts)
+
+
 def render(args):
     stats = b.metrics()
     q = args.get('q','')[:120]
@@ -76,7 +113,11 @@ def render(args):
     with b.connect() as db:
         counts = dict(db.execute('SELECT channel,count(*) FROM posts GROUP BY channel'))
         tasks = list(db.execute('SELECT * FROM tasks ORDER BY id DESC LIMIT 40'))
-        if mode=='experiments':
+        labs = [r[0] for r in db.execute("SELECT DISTINCT channel FROM posts WHERE channel LIKE 'lab-%' ORDER BY id DESC LIMIT 8")]
+        if mode=='workflows':
+            title = 'Supervisor trials'
+            body = workflow_view(db)
+        elif mode=='experiments':
             title = 'Experiment queue'
             body = ''.join(experiment(t) for t in tasks)
         else:
@@ -84,7 +125,7 @@ def render(args):
             rows = b.thread(db,int(tid)) if tid else b.search(db,q,channel)
             body = ''.join(message(p) for p in rows)
     nav = ''
-    for k in b.CHANNELS:
+    for k in (*labs,*b.CHANNELS):
         selected = 'active' if k==channel else ''
         nav += f'<a class="{selected}" href="/?channel={k}">{k.replace("-"," ").capitalize()} <span>{counts.get(k,0)}</span></a>'
     if not body:
@@ -95,6 +136,7 @@ def render(args):
     <body><header><div><a href="/">StockChinaGPT <i>V1</i></a><span>LOCAL &nbsp; / &nbsp; RESEARCH ONLY</span></div></header>
     <main><nav><a class="major" href="/">All research <span>{stats.get('posts',0)}</span></a>
     <a class="major" href="/?view=experiments">Experiments <span>{sum(stats.get('experiments',dict()).values())}</span></a>
+    <a class="major" href="/?view=workflows">Supervisor trials</a>
     <h4>Channels</h4>{nav}</nav><section>
     <form><input name="q" value="{esc(q)}" placeholder="Search agents, patterns or findings" aria-label="Search research">
     <button>Search</button></form><h1>{esc(title)}</h1>
