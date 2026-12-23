@@ -6,12 +6,14 @@ import json
 import subprocess
 from collections import Counter
 import agents as api
+import organization
 
 HOME = api.HERE/'state'/'supervisor'
 STATUS = HOME/'health.json'
 PLAN = HOME/'plan.json'
 TRACKS = {
-    'vision': 'chart_designer visual_pattern_analyst cnn_researcher vision_transformer_researcher multimodal_researcher vision_auditor',
+    **organization.TRACKS,
+    'vision': organization.TEAMS['vision'],
     'quant': 'director market quant candidates experiment reviewer evolution',
     'candles': 'results reviewer evolution',
     'discovery': 'gap_analyst research_explorer feature_engineer research_architect',
@@ -35,7 +37,9 @@ def read(path):
 def paths(slot,mem):
     day = slot.date().isoformat()
     key = slot.strftime('%Y-%m-%d-%H%M')+'.json'
-    return dict(vision=mem/'vision'/key,quant=mem/key,candles=mem/'candles'/key,
+    close = read(api.HERE/'out'/'summary.json').get('asof',day)
+    teams = {k:mem/k/(close+'.json') for k in organization.TRACKS}
+    return dict(**teams,vision=mem/'vision'/key,quant=mem/key,candles=mem/'candles'/key,
                 discovery=mem/'discovery'/(day+'.json'),synthesis=mem/'synthesis'/(day+'.json'))
 
 
@@ -66,6 +70,8 @@ def audit(slot,mem):
             if track=='discovery' and r.get('sources'):
                 fields += ['reviewer','evolution']
             for f in fields:
+                if f in ('results','comparison'):
+                    continue
                 role = 'engineer' if f=='candidates' else f
                 stat = roles.setdefault(role,[0,0])
                 stat[0] += int(f in r)
@@ -82,10 +88,18 @@ def audit(slot,mem):
             when = (slot-dt.timedelta(days=i)).replace(hour=hour)
             if first<when.date().isoformat() and when<=slot:
                 for name,path in paths(when,mem).items():
+                    if name in organization.TRACKS:
+                        continue  # Only market closes create these checkpoints.
                     if name=='vision' and path.stem<vision_start:
                         continue
                     if not path.exists() and (hour==8 or name in ('quant','candles','vision')):
                         missed.append([when.isoformat(),name])
+    closes = sorted({p.stem for track in organization.TRACKS for p in
+                     (mem/track).glob('????-??-??.json') if p.stem>=(slot.date()-dt.timedelta(days=30)).isoformat()})
+    for day in closes:
+        for track in organization.TRACKS:
+            if not (mem/track/(day+'.json')).exists():
+                missed.append([day,track])
     return dict(decisions=counts,observed_roles_done_expected=roles,missing_records=missed,recent=recent)
 
 
@@ -191,16 +205,27 @@ def manage(now,status):
     neural = read(api.HERE/'out'/'neural_audit'/'summary.json')
     if neural and neural['asof']==evidence['close'].get('asof'):
         evidence['exploratory_pair_support'] = neural
+    evidence['organization'] = organization.TEAMS
+    if evidence['close'].get('asof'):
+        day = evidence['close']['asof']
+        evidence['department_findings'] = organization.notes(api.MEM,day)
+        evidence['ten_experiment'] = read(api.MEM/'ten'/(day+'.json')).get('results')
     evidence['management'] = {}
     evidence['diagnostics'] = diagnostics(api.SLOT,api.MEM)
     history = sorted((HOME/'organization').glob('*.json'))
     evidence['earlier_assignments'] = [read(p) for p in history[-4:]]
-    evidence['definitions'] = ('wins use next-open entry and highs on sessions 2-5. price_hits is a separate '
+    evidence['definitions'] = ('wins use next-open entry and strict gains above 10% on sessions 2-5 or separately above 15% on 2-10. price_hits is a separate '
         'diagnostic using signal close and sessions 1-5. Neither count bounds the other.')
     evidence['monthly_review'] = not any(folder.glob(now.strftime('%Y-%m')+'-*-organization_architect.json'))
     errors = {}
     cooldown = HOME/'quota.json'
     retry = read(cooldown).get('retry_after',0)
+    # A fresh, successful validation session confirms that the shared quota recovered.
+    proof = paths(api.SLOT,api.MEM)['validation']
+    if (retry and proof.exists() and proof.stat().st_mtime>retry-3600
+            and read(proof).get('complete') and read(proof).get('model')==api.MODEL):
+        retry = 0
+        api.save(cooldown,dict(retry_after=0))
     schedule = periods(now,bool(status['pending']))
     chief = read(folder/(schedule['chief_supervisor']+'-chief_supervisor.json'))
     for role,period in schedule.items():
@@ -248,6 +273,7 @@ def manage(now,status):
                 if key in previous:
                     plan[key] = previous[key]
     plan['degraded'] = list(errors)
+    api.save(HOME/'roster.json',dict(model=api.MODEL,teams={k:v.split() for k,v in organization.TEAMS.items()}))
     api.save(PLAN,plan)
     api.save(HOME/'audit.json',evidence['performance'])
     return errors

@@ -81,6 +81,7 @@ class DiscoveryTests(unittest.TestCase):
                            active={},shadow={key:'2026-11-01'})
                 events = pd.DataFrame([dict(date=day,method='breakout',hit=0,price_hit=0) for day in dates]+
                     [dict(date=dates[i%breadth],method='challenger_'+key,hit=1,price_hit=1) for i in range(100)])
-                run.research(reg,events,'2026-12-17')
+                with patch('promotion.authorized',return_value=True):
+                    run.research(reg,events,'2026-12-17')
                 self.assertEqual(key in reg['active'],breadth==20)
                 self.assertEqual(key in reg['shadow'],breadth<20)

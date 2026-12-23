@@ -86,7 +86,7 @@ def evaluate_masks(code,d,calendar,maps,horizon=5):
                        first_hit=calendar[i+2+sellable[0]] if hit else '',peak_return=peak/entry-1 if ok and peak else None)
 
 
-def research(reg,events,asof):
+def research(reg,events,asof,horizon=5):
     # A nightly candidate gets one historical screen. Weekly winners enter shadow testing.
     week = NOW.strftime('%G-%V')
     month = NOW.strftime('%Y-%m')
@@ -117,7 +117,13 @@ def research(reg,events,asof):
                         del reg['shadow'][key]
                         continue
                 if name in test.index and test.loc[name,'n']>=100 and test.loc[name,'lower95']>baseline:
-                    reg['active'][key] = asof
+                    from promotion import authorized
+                    source = FORMULAS.get(key,'') if horizon==5 else ''
+                    if not authorized(horizon,key,start,source,asof):
+                        if (NOW-datetime.fromisoformat(start).date()).days<90:
+                            continue
+                    else:
+                        reg['active'][key] = asof
                 del reg['shadow'][key]
         reg['week'] = week
         if reg.get('month')!=month:
@@ -149,12 +155,18 @@ def _ticker(args):
     return list(evaluate(code,frame,days,seeds,candidates=candidates))
 
 
+def worker_registry(formulas):
+    # Windows spawn workers must use the same frozen proposal list as the parent.
+    global FORMULAS
+    FORMULAS = formulas
+
+
 def evaluate_market(frames,days,seeds=(),candidates=None,workers=None,horizon=5):
     jobs = ((code,frame,days,seeds,candidates,horizon) for code,frame in frames.items())
     workers = workers or min(4,os.cpu_count() or 1,max(1,int(os.environ.get('V1_WORKERS',4))))
     if workers==1:
         return pd.DataFrame(r for job in jobs for r in _ticker(job))
-    with ProcessPoolExecutor(workers) as pool:
+    with ProcessPoolExecutor(workers,initializer=worker_registry,initargs=(FORMULAS,)) as pool:
         return pd.DataFrame(r for batch in pool.map(_ticker,jobs,chunksize=12) for r in batch)
 
 
@@ -167,6 +179,17 @@ def main():
         FORMULAS = {}  # Five-day agent proposals have separate validation.
     OUT.mkdir(exist_ok=True,parents=True)
     reg = json.loads(REG.read_text()) if REG.exists() else dict(pool={},shadow={},active={},paused={})
+    if MODE=='check' and os.environ.get('V1_RESEARCH_REVISION'):
+        # Only data from the fetched branch. Never execute remote Python.
+        import subprocess
+        revision = os.environ['V1_RESEARCH_REVISION']
+        if len(revision)!=40 or any(c not in '0123456789abcdef' for c in revision):
+            raise ValueError('Invalid registry revision')
+        def remote(file):
+            return json.loads(subprocess.check_output(['git','show',revision+':V1/'+file],cwd=HERE))
+        reg = remote(REG.name)
+        if not ten:
+            FORMULAS = remote('proposals.json')
     if MODE=='nightly':
         seen = reg.setdefault('reviewed_formulas',[])
         for key in FORMULAS:
@@ -188,7 +211,15 @@ def main():
     rows.to_csv(OUT/'signals.csv',index=False)
     done = rows.dropna(subset=['hit']).copy()
     done[['hit','price_hit']] = done[['hit','price_hit']].astype(int)
-    research(reg,done,asof)
+    horizon = 10 if ten else 5
+    if MODE=='check':
+        from promotion import identity
+        starts = reg['shadow']
+        sources = {k:FORMULAS.get(k,'') for k in starts}
+        tokens = {k:identity(horizon,k,start,sources[k]) for k,start in starts.items() if start<asof}
+        (OUT/'shadow.json').write_text(json.dumps(dict(asof=asof,horizon=horizon,
+            identities=tokens,starts=starts,sources=sources)))
+    research(reg,done,asof,horizon)
     categories = {}
     for key,source in FORMULAS.items():
         if source.startswith(('discover:','blend:')):

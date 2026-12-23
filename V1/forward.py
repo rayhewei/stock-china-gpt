@@ -56,6 +56,8 @@ def capture(frames,day,horizon):
             raise ValueError('Invalid forward input '+method)
         policies[method] = sorted(rows.code.tolist())
     signals = pd.read_csv(base/'latest.csv')
+    from promotion import capture as capture_shadow
+    capture_shadow(base,day,horizon,signals,add)
     for method in BASE_NAMES:
         add(method,signals[signals.method==method])
     context = OUT/'context'
@@ -70,6 +72,25 @@ def capture(frames,day,horizon):
             add(policy,rows[rows[policy].eq(True)])
     else:
         missing.append('context')
+    # A new plan can enter shadow monitoring only after its design close.
+    if horizon==10 and 'context' not in missing:
+        import organization
+        directory = HERE/'memory'/'ten'
+        plans = set()
+        for path in sorted(directory.glob('????-??-??.json'))[-31:]:
+            if path.stem>=day:
+                continue
+            plan = read(path)
+            if plan.get('complete') and plan.get('date')==path.stem:
+                filters = organization.choose(plan['ten_engineer'])
+                plans.add(tuple(filters))
+        if plans:
+            decisions = pd.read_csv(context/name/'decisions.csv',low_memory=False)
+            live = decisions[decisions.date==day]
+            if sorted(live.code.tolist())!=policies['breakout']:
+                raise ValueError('Inconsistent ten-session breakout set')
+            for filters in sorted(plans):
+                add('ten_'+'_'.join(filters),live[organization.masks(live,filters)])
     if horizon==5:
         for category in ('generative','financial_transformer'):
             folder = OUT/category

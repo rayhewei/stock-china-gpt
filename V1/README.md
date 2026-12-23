@@ -24,9 +24,48 @@ check 只在本机生成报告。nightly 还会修改模型登记文件 registry
 - 工作日北京时间 15:38 更新评估。仅当行情日期为当天、全池至少 95% 代码更新、个股策略至少 10 次且交易口径命中率超过 90%、策略覆盖至少 30 个信号日期且 95% Wilson 下限超过 90%、策略处于启用状态时，才通过仓库密钥 SLACK 对应的 Slack API 令牌和 SLACK_TEAM、SLACK_CHANNEL 指定的工作区及收件人或 Incoming Webhook 提醒。重复手动运行 daily 可能重复发送。check 不发送。
 - 每晚 22:18 以日期为种子生成随机交互特征逻辑回归并回测。每周首轮用历史 Wilson 下限选出上周最佳候选，先观察入围后的新数据。至少 20 个信号日且候选有 100 个到期样本，优于同期基础方法和已推广模型才推广。每月首轮按近 90 天淘汰不再领先的挑战者，暂停近期样本至少 100 且命中率低于自身全期 90% 的基础模型，恢复后可重新启用。基础模型保留用于对照。状态写回主分支，GitHub 的随机模型流程可独立运行，另有本地 GPT-6.3 研究任务。
 
-## Twenty-six-role research organization
+## Forty-role research organization
 
-V1 has 21 research roles and five management roles. Each LLM role uses an ephemeral GPT-6.3 Astra Codex session. A separate Python watchdog checks persisted results even if LLM access fails. Research decisions use the existing independent reviews and validation rules. The managers cannot edit code, loosen thresholds, authorize trading or send alerts.
+V1 has 35 research and validation roles and five management roles. Each LLM role uses an ephemeral GPT-6.3 Astra Codex session. A separate Python watchdog checks persisted results even if LLM access fails. Research decisions use the existing independent reviews and validation rules. The managers cannot edit code, loosen thresholds, authorize trading or send alerts.
+
+The roster in organization.py assigns each role one home department. A role can serve multiple workflows. The supervisor writes state/supervisor/roster.json and tracks nine workstreams, including the permanent candlestick workflow. A completed review may veto a candidate. Completion counts do not measure accuracy.
+
+| Department | Count | Assignments |
+|---|---:|---|
+| Management | 5 | Chief supervisor, organization architect, operations manager, performance auditor, resource manager |
+| Five sessions, gain above 10% | 4 | Director, market researcher, quant, expression engineer |
+| Ten sessions, gain above 15% | 4 | Ten-session director, quant, filter engineer, evaluator |
+| Alternative data | 5 | Capital flow, fundamentals, sector network, news and events, market microstructure |
+| Computer vision | 6 | Chart design, visual patterns, CNN, vision Transformer, multimodal research, visual audit |
+| Discovery | 4 | Gap analysis, research exploration, feature engineering, research architecture |
+| Synthesis | 4 | Research synthesis, ensemble learning, contradiction analysis, meta-learning |
+| Failure analysis | 3 | Failure attribution, regime analysis, stress design (experiment) |
+| Independent validation | 5 | Statistics (reviewer), leakage, execution, overfitting (evolution), forward validation |
+
+### Research and validation flow
+
+```mermaid
+flowchart TD
+    M[Management and scheduling] --> A[Alternative data]
+    M --> F[Failure and regime analysis]
+    M --> D[Discovery and synthesis]
+    M --> V[Vision and candle research]
+    A & F --> T[Ten-session experiments]
+    A & F & T & V --> Q[Five-session experiments]
+    Q & D --> S[Registered challengers in shadow testing]
+    T & V --> L[Local research ledger]
+    S --> R[Frozen forward outcomes]
+    R --> I[Five independent vetoes]
+    I --> G[Weekly GitHub review]
+    G --> C[Existing qualification checks]
+    C --> N[Slack for qualified opportunities only]
+```
+
+New alternative, failure, ten-session and validation work resumes per market close in memory under each track name. The ten-session engineer selects two to four allowed signal-time filters. Python evaluates their intersection, individual filters and leave-one-out controls on mature breakout signals and a predeclared stress slice. Each completed plan can be tracked from the next available close in the local research ledger. The last 31 plan records are considered. These trials remain exploratory and cannot directly enter the alert registry. The director and managers receive findings from the new teams.
+
+The optional StockData/alternative/capital_flow.csv and news_events.csv files contain code, published_at, observed_at and numeric value. Both timestamps must include a timezone. Only the preceding seven days of records published and observed by 15:00 Shanghai time are summarized. Missing feeds are reported as unavailable. No institutional flow or news is inferred from price bars. The existing industry and financial snapshots retain their own point-in-time limits.
+
+A daily validation review provides research feedback only. For registry promotion, forward.py separately freezes exact challenger identifiers by horizon, method, implementation, source and shadow start. Local review requires at least 100 settled calls across at least 30 signal dates and a Wilson 95% lower bound above 90%. Five independent sessions see the same evidence without each other's votes. Only compact counts, identifiers, dates and boolean verdicts are shared through promotion_reviews.json. The weekly GitHub gate rejects missing, mismatched, vetoed, future or older-than-14-day approvals. Existing comparative, monthly retirement and Slack checks still apply. Quota failures leave checkpoints pending. Rerun agents.py without --refresh to resume a slot using the current reports.
 
 | Management role | Work |
 | --- | --- |
@@ -38,7 +77,7 @@ V1 has 21 research roles and five management roles. Each LLM role uses an epheme
 
 Run `V1/install.ps1` to install all three Windows tasks. Use `V1/install.ps1 -ManagementOnly` to preserve the existing research task. The host uses China Standard Time. A signed-in session is required. Disable all three tasks to stop local automation.
 
-- StockChinaGPT-V1-Supervisor checks five tracks every 15 minutes. It requests at most two restarts per research slot with a ten-minute startup grace period, at least 15 minutes between attempts and a four-hour window. It leaves a running task alone. Task Scheduler enforces the 75-minute research limit. Old missed slots remain in the audit. Incomplete plans with an obsolete close move to superseded when a newer close covers at least 95% of tickers. Completed decisions stay frozen.
+- StockChinaGPT-V1-Supervisor checks nine tracks every 15 minutes. It requests at most two restarts per research slot with a ten-minute startup grace period, at least 15 minutes between attempts and a four-hour window. It leaves a running task alone. Task Scheduler enforces the 75-minute research limit. Old missed slots remain in the audit. Incomplete plans with an obsolete close move to superseded when a newer close covers at least 95% of tickers. Completed decisions stay frozen.
 - StockChinaGPT-V1-Management checks for due reviews every 15 minutes. Validated answers are cached by period. A quota error pauses further management calls for an hour. Reviews get four attempts per period. A timed-out role can receive one additional probe after a later successful chief review. Existing assignments can cover an outage for up to 26 hours. Default research can continue without management input.
 - From 21:00 to 06:00 management attempts one isolated GPU study per evening slot when research is idle, at least 2,400 MiB are free and GPU utilization is at most 50%. Two daily seeds compare a challenger against the 60-bar Transformer and original checkpoint. There are at most two training attempts. The managed study includes mature signals from 2026 onward. Repeated historical comparisons are exploratory. No automatic production checkpoint changes occur.
 
@@ -52,7 +91,7 @@ The quantitative track uses seven distinct ephemeral read-only Codex sessions. T
 
 Only validated arithmetic over the 13 existing causal features is interpreted. Backtesting stays in Python under fixed entry, exit and data-split rules. Repeated use of 2026 makes these exploratory results. A candidate needs at least 300 full-period and 100 stress-period observations, 20 signal dates in each, 40% precision and a higher Wilson lower bound than all four baselines in both samples, plus both agents' approval. This threshold admits a research candidate only.
 
-Accepted formulas are added to the public repository in V1/proposals.json through a separate Git index. Research transcripts remain local. GitHub registers these candidates for prospective shadow evaluation at 22:18 Beijing time. Weekly comparisons use only outcomes from signals after registration. Existing monthly retirement and daily Slack controls still apply. Local and GitHub registries are separate snapshots. The local CLI uses the signed-in account and its usage limits. No API key is uploaded to GitHub. No trades are submitted.
+Accepted formulas are added to the public repository in V1/proposals.json through a separate Git index. Research transcripts remain local. GitHub registers these candidates for prospective shadow evaluation at 22:18 Beijing time. Weekly comparisons use only outcomes from signals after registration. Existing monthly retirement and daily Slack controls still apply. Scheduled checks read both registry snapshots from one fetched GitHub revision, falling back to local copies when offline. The local CLI uses the signed-in account and its usage limits. No API key is uploaded to GitHub. No trades are submitted.
 
 ## Permanent candlestick research
 
@@ -79,7 +118,7 @@ Each daily record lives in V1/memory/discovery/YYYY-MM-DD.json. The catalog.json
 
 The interpreter in features.py accepts raw open, high, low, close and volume, arithmetic, absolute values, trailing means, standard deviations, extrema, correlations, percentile ranks and positive lags. Expressions are limited to 220 characters, 12 calls and windows of at most 120 stock bars. No generated Python statements or external data access are allowed. Missing or infinite scores are excluded. Standalone indicators use V1 training and validation thresholds. Breakout filters use the 80th percentile of at least 20 qualifying training scores within the frozen breakout signal. Only the existing fixed backtest code can evaluate these indicators.
 
-Passing both review votes and the historical gates submits the category and primary indicator to the GitHub proposal registry with a separate ID prefix. Weekly review requires at least 100 mature prospective calls across at least 20 distinct candidate dates and a better Wilson lower bound than competing strategies. Under-sampled discoveries expire at weekly review after 90 days. Active discoveries participate in recurring monitoring and monthly retirement. The GitHub report discovery_categories.json lists proposal status. Existing Slack conditions still apply. A research result never places a trade.
+Passing both review votes and the historical gates submits the category and primary indicator to the GitHub proposal registry with a separate ID prefix. Weekly review requires the existing comparative tests and the independent promotion gate documented above. Under-sampled discoveries expire at weekly review after 90 days. Active discoveries participate in recurring monitoring and monthly retirement. The GitHub report discovery_categories.json lists proposal status. Existing Slack conditions still apply. A research result never places a trade.
 
 ## Cross-research synthesis
 
