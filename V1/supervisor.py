@@ -344,6 +344,11 @@ def main():
             except Exception as exc:
                 status['collaboration_error'] = type(exc).__name__+': '+str(exc)[-160:]
         status['collaboration'] = board_status()
+        try:
+            import brains
+            status['autonomous_research'] = brains.tick(api,status)
+        except Exception as exc:
+            status['autonomous_research'] = dict(state='error',error=type(exc).__name__)
         api.save(HOME/'management.json',status)
         print(json.dumps(status))
         return int(bool(status['errors']))

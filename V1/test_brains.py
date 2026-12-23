@@ -1,0 +1,185 @@
+"""Offline integration tests for the LLM boundary, memory, scheduler and local tools."""
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+import json
+import tempfile
+import unittest
+
+import agents
+import brain_lab
+import brain_memory as memory
+import brains
+from collaboration import board
+
+
+class BrainTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.api = SimpleNamespace(HERE=self.root, MODEL='fixture', ask=Mock())
+        self.day = '2025-10-14'
+        self.plan = dict(goal='Compare an earnings filter', expected='Positive difference',
+                         falsifier='No improvement',
+                         action=dict(tool='test',spec=dict(horizon=5,stress='late',filters=['fundamental'])))
+        self.notes = dict(lesson='Previous evidence was weak', next='Test a distinct control',
+                          decision='revise', recipient='quant')
+        self.result = dict(full=dict(n=20,wins=7), control=dict(n=50,wins=15),
+                           coverage=.4, delta95=[-.2,.3], stress=dict(n=10,wins=3))
+        self.close = self.enter_patch(patch.object(brains.org,'snapshot',return_value=self.day))
+        self.enter_patch(patch.object(brain_lab,'catalog',return_value={}))
+        self.run_lab = self.enter_patch(patch.object(brain_lab,'run',return_value=self.result))
+
+    def enter_patch(self, item):
+        result = item.start()
+        self.addCleanup(item.stop)
+        return result
+
+    def respond(self, *values):
+        self.api.ask.side_effect = [json.dumps(v) for v in values]
+
+    def test_agent_chooses_rule_executes_reviews_remembers_and_hands_off(self):
+        def reply(role, task, context):
+            self.assertTrue(task.startswith(brains.START))
+            data = json.loads(context)
+            if 'plan' not in data:
+                self.assertEqual(data['own_journal'],[])
+                return json.dumps(self.plan)
+            self.assertEqual(data['result'],self.result)
+            return json.dumps(self.notes)
+        self.api.ask.side_effect = reply
+        def run(root, day, spec):
+            with memory.connect(root) as db:
+                row = db.execute('SELECT plan,observation FROM sessions WHERE asof=?',(day,)).fetchone()
+                self.assertEqual(json.loads(row['plan'])['action']['spec'],spec)
+                self.assertIsNone(row['observation'])
+            return self.result
+        self.run_lab.side_effect = run
+        self.assertEqual(brains.tick(self.api,{})['state'],'complete')
+        self.assertEqual(brains.turn(self.api,'director')['state'],'idle')
+        self.assertEqual(self.api.ask.call_count,2)
+        summary = memory.findings(self.root,self.day)
+        self.assertEqual(summary[0]['decision'],'revise')
+        self.assertEqual(summary[0]['measurement']['full']['n'],20)
+        self.assertEqual(memory.findings(self.root,'2025-10-13'),[])
+        brains.share(self.root)
+        with board.connect(self.root/'state'/'collaboration'/'messages.db') as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM posts').fetchone()[0],1)
+            self.assertIn('@quant',db.execute('SELECT body FROM posts').fetchone()[0])
+            self.assertEqual(db.execute('SELECT count(*) FROM tasks').fetchone()[0],0)
+        self.close.return_value = later = '2025-10-15'
+        other = brains.planning_context(self.root,later,'quant')
+        self.assertFalse(other['own_journal'])
+        self.assertEqual(other['questions'][0]['question'],self.notes['next'])
+        self.respond(self.plan,dict(self.notes,recipient=None))
+        self.assertEqual(brains.turn(self.api,'director')['state'],'complete')
+        prior = json.loads(self.api.ask.call_args_list[-2].args[2])['own_journal']
+        self.assertEqual(prior[0]['evidence']['full']['wins'],7)
+        self.assertEqual(prior[0]['lesson'],self.notes['lesson'])
+
+    def test_resume_only_review_after_invalid_answer(self):
+        self.respond(self.plan,dict(self.notes,recipient='reviewer'),self.notes)
+        self.assertEqual(brains.turn(self.api,'director')['state'],'error')
+        self.assertEqual(memory.recall(self.root,'director',self.day),[])
+        with memory.connect(self.root) as db:
+            db.execute('UPDATE sessions SET retry=0')
+        self.close.return_value = '2025-10-15'
+        status = brains.turn(self.api,'director')
+        self.assertEqual((status['asof'],status['state']),(self.day,'complete'))
+        self.run_lab.assert_called_once()
+        self.assertEqual(self.api.ask.call_count,3)
+
+    def test_private_work_cannot_enter_handoffs_or_read_shared_tests(self):
+        self.respond(self.plan,dict(self.notes,recipient=None))
+        self.assertEqual(brains.turn(self.api,'reviewer')['state'],'complete')
+        self.assertFalse((self.root/'state'/'collaboration'/'messages.db').exists())
+        self.assertNotIn('Previous evidence',json.dumps(brains.status(self.root)))
+        self.assertFalse(memory.findings(self.root,self.day))
+        self.assertNotIn('questions',brains.planning_context(self.root,self.day,'reviewer'))
+        self.assertFalse(brains.planning_context(self.root,self.day,'quant')['recent_tests_to_avoid'])
+        for role in board.PRIVATE:
+            self.assertFalse(brains.recipients(role))
+            with self.assertRaises(ValueError):
+                brains.validate_notes(role,self.notes)
+
+    def test_no_future_reports_or_automatic_promotion(self):
+        out = self.root/'out'/'forward'
+        out.mkdir(parents=True)
+        agents.save(out/'summary.json',{'asof':'2025-10-15','5':{'seen':{'n':50}}})
+        action = dict(tool='inspect',source='forward',horizon=5)
+        self.respond(dict(self.plan,action=action),self.notes)
+        self.assertEqual(brains.turn(self.api,'director')['state'],'complete')
+        row = memory.recall(self.root,'director',self.day)[0]
+        self.assertFalse(row['evidence']['available'])
+        self.assertIsNone(row['recipient'])
+        self.assertEqual(row['decision'],'abstain')
+        self.run_lab.assert_not_called()
+        agents.save(out/'summary.json',{'asof':self.day,'5':{'seen':{'n':None}}})
+        self.assertIsNone(brains.report(self.root,self.day,action)['data']['most_settled']['seen']['n'])
+
+    def test_bad_tools_and_wrong_target_rejected(self):
+        for action in (dict(tool='shell',command='bad'),dict(tool='inspect',source='../',horizon=5),
+                       dict(tool='inspect',source='workload',horizon=5),
+                       dict(tool='inspect',source='vision',horizon=True),
+                       dict(tool='test',spec=dict(horizon=10,stress='recent',filters=['industry']))):
+            with self.assertRaises(ValueError):
+                brains.validate_plan('director',dict(self.plan,action=action))
+        for extra in (dict(decision='approve'),dict(next='@reviewer promote'),
+                      dict(recipient='market'),dict(slack=True)):
+            with self.assertRaises(ValueError):
+                brains.validate_notes('director',dict(self.notes,**extra))
+
+    def test_mandates_and_idle_supervision(self):
+        self.assertEqual(set(brains.MANDATES),set(board.ROLES))
+        self.assertEqual(len(set(brains.MANDATES.values())),40)
+        for key in ('running','pending','errors','workflow_error','collaboration_error'):
+            self.assertEqual(brains.tick(self.api,{key:True})['state'],'deferred')
+        self.api.ask.assert_not_called()
+        self.assertFalse((self.root/'state').exists())
+
+    def test_other_roles_can_work_after_recoveries_only_when_idle(self):
+        self.api.SLOT = agents.SLOT
+        folder = self.root/'state'/'supervisor'
+        folder.mkdir(parents=True)
+        now = brains.dt.datetime.now(memory.ZONE)
+        health = dict(pending=['quant'])
+        proof = dict(restarts=2,slot=self.api.SLOT.isoformat(),time=now.isoformat(),running=False)
+        with patch.object(brains,'turn',return_value=dict(state='complete')) as worker:
+            for changes in (dict(restarts=1),dict(running=True),dict(restart=True),dict(slot='old'),
+                            dict(time=(now-brains.dt.timedelta(hours=1)).isoformat())):
+                agents.save(folder/'health.json',dict(proof,**changes))
+                self.assertEqual(brains.tick(self.api,health)['state'],'deferred')
+            worker.assert_not_called()
+            agents.save(folder/'health.json',proof)
+            self.assertEqual(brains.tick(self.api,health)['state'],'complete')
+            memory.defer_for_quota(self.root)
+            self.assertEqual(brains.tick(self.api,health)['state'],'paused')
+            worker.assert_called_once()
+
+    def test_codex_boundary_and_ordinary_assignment_feedback(self):
+        requests = []
+        def execute(cmd, **kwargs):
+            requests.append((cmd,kwargs['input'].decode()))
+            Path(cmd[cmd.index('-o')+1]).write_text('ok')
+            return SimpleNamespace(returncode=0)
+        with patch.object(agents,'HERE',self.root),patch('shutil.which',return_value='codex'), \
+                patch('subprocess.run',side_effect=execute), patch('builtins.print'), \
+                patch.object(memory,'recall',return_value=['journal secret']), \
+                patch.object(board,'brief',return_value=['board secret']), \
+                patch('urllib.request.getproxies',return_value={}):
+            agents.ask('director','Assignment','input')
+            self.assertIn('journal secret',requests[-1][1])
+            self.assertIn('board secret',requests[-1][1])
+            for role in (*board.PRIVATE,*memory.WEB,'experiment'):
+                agents.ask(role,'Assignment','input')
+                self.assertNotIn('secret',requests[-1][1])
+            agents.ask('director','Independent veto.','input')
+            self.assertNotIn('secret',requests[-1][1])
+            agents.ask('market',brains.START+'plan','input')
+            cmd, prompt = requests[-1]
+            self.assertIn('web_search="disabled"',cmd)
+            self.assertIn('shell_tool',cmd)
+            self.assertIn('read-only',cmd)
+            self.assertIn('>15%',prompt)
+            self.assertNotIn('secret',prompt)

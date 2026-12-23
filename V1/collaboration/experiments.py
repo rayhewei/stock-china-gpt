@@ -7,8 +7,8 @@ import organization as org
 from . import board as b
 
 
-def snapshot(root,day):
-    target = b.STATE/'snapshots'/day
+def snapshot(root,day,*,state=None):
+    target = (state or b.STATE)/'snapshots'/day
     if not target.exists():
         if org.snapshot(root)!=day:
             raise ValueError('Close mismatch')

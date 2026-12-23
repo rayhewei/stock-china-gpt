@@ -102,6 +102,54 @@ def workflow_view(db):
     return ''.join(parts)
 
 
+def brain_view():
+    import brains
+    status = brains.status(b.HOME)
+    roles = status['roles']
+    completed = sum(int(r['completed']) > 0 for r in roles)
+    teams = {}
+    for row in roles:
+        teams.setdefault(row['team'],[]).append(row)
+    state = 'Paused' if status['paused'] else 'Enabled'
+    parts = [f"""<article><small>{state} · {int(status['calls_today'])} of {int(status['budget'])} daily model calls used</small>
+             <h2>{completed} of {len(roles)} roles have completed a research cycle</h2>
+             <p>Each role has its own research memory and uses the shared model <strong>{esc(status['model'])}</strong>.
+             These experiments cannot trigger alerts or trades.</p>"""]
+    if not completed:
+        parts.append('<p>Waiting for the first completed cycle.</p>')
+    parts.append(' · '.join(f'<a href="#team-{i}">{esc(team.capitalize())}</a>' for i,team in enumerate(teams)))
+    parts.append('</article>')
+    for i,(team,rows) in enumerate(teams.items()):
+        parts.append(f'<article id="team-{i}"><h2>{esc(team.capitalize())} · {len(rows)}</h2>')
+        for row in rows:
+            role = row['role']
+            label = esc(role.replace('_',' ').title())
+            day = 'Data through '+esc(row['asof']) if row['asof'] else 'No close yet'
+            stamp = f"{day} · {int(row['completed'])} completed"
+            heading = f"<strong>{label}</strong> · <small>{esc(row['state'])}</small>"
+            if row['private'] or role in b.PRIVATE:
+                parts.append(f'<div>{heading}</div><p>{stamp} · Private review</p>')
+                continue
+            fields = [('goal','Goal'), ('expected','Expected result'), ('falsifier','Rejection rule'),
+                      ('decision','Decision'), ('lesson','Lesson'), ('next','Next step')]
+            notes = ''.join(f"<p><b>{name}</b> · {esc(row[key])}</p>" for key,name in fields if row.get(key))
+            result = row.get('measurement') or {}
+            if 'full' in result:
+                scores = []
+                for key,name in [('full','Rule'),('control','Eligible control'),('stress','Stress window')]:
+                    metric = result[key]
+                    scores.append(f"{name} {int(metric['wins']):,}/{int(metric['n']):,} · {pct(metric['precision'])}")
+                notes += (f"<p><b>Exploratory replay · {int(result['horizon'])} sessions</b></p>"
+                          +'<p>'+'<br>'.join(scores)+f"<br>Coverage {pct(result['coverage'])}</p>")
+            elif 'source' in result:
+                notes += '<p>Report · '+esc(result['source'])+('' if result['available'] else ' unavailable')+'</p>'
+            if notes:
+                heading = f'<details><summary style="cursor:pointer">{heading}</summary>{notes}</details>'
+            parts.append(f'{heading}<p>{stamp}</p>')
+        parts.append('</article>')
+    return ''.join(parts)
+
+
 def render(args):
     stats = b.metrics()
     q = args.get('q','')[:120]
@@ -110,20 +158,25 @@ def render(args):
     tid = args.get('thread','')
     if not tid.isdigit() or len(tid)>12:
         tid = ''
-    with b.connect() as db:
-        counts = dict(db.execute('SELECT channel,count(*) FROM posts GROUP BY channel'))
-        tasks = list(db.execute('SELECT * FROM tasks ORDER BY id DESC LIMIT 40'))
-        labs = [r[0] for r in db.execute("SELECT DISTINCT channel FROM posts WHERE channel LIKE 'lab-%' ORDER BY id DESC LIMIT 8")]
-        if mode=='workflows':
-            title = 'Supervisor trials'
-            body = workflow_view(db)
-        elif mode=='experiments':
-            title = 'Experiment queue'
-            body = ''.join(experiment(t) for t in tasks)
-        else:
-            title = 'Discussion' if tid else ('Search results' if q else channel.replace('-',' ').capitalize() or 'Research feed')
-            rows = b.thread(db,int(tid)) if tid else b.search(db,q,channel)
-            body = ''.join(message(p) for p in rows)
+    counts,labs = {},[]
+    if mode=='brains':
+        title = 'Agent brains'
+        body = brain_view()
+    if mode!='brains' or b.DB.exists():
+        with b.connect() as db:
+            counts = dict(db.execute('SELECT channel,count(*) FROM posts GROUP BY channel'))
+            labs = [r[0] for r in db.execute("SELECT DISTINCT channel FROM posts WHERE channel LIKE 'lab-%' ORDER BY id DESC LIMIT 8")]
+            if mode=='workflows':
+                title = 'Supervisor trials'
+                body = workflow_view(db)
+            elif mode=='experiments':
+                title = 'Experiment queue'
+                tasks = db.execute('SELECT * FROM tasks ORDER BY id DESC LIMIT 40')
+                body = ''.join(experiment(t) for t in tasks)
+            elif mode!='brains':
+                title = 'Discussion' if tid else ('Search results' if q else channel.replace('-',' ').capitalize() or 'Research feed')
+                rows = b.thread(db,int(tid)) if tid else b.search(db,q,channel)
+                body = ''.join(message(p) for p in rows)
     nav = ''
     for k in (*labs,*b.CHANNELS):
         selected = 'active' if k==channel else ''
@@ -135,6 +188,7 @@ def render(args):
     <title>V1 · Research board</title><style>{css}</style></head>
     <body><header><div><a href="/">StockChinaGPT <i>V1</i></a><span>LOCAL &nbsp; / &nbsp; RESEARCH ONLY</span></div></header>
     <main><nav><a class="major" href="/">All research <span>{stats.get('posts',0)}</span></a>
+    <a class="major{' active' if mode=='brains' else ''}" href="/?view=brains">Agent brains <span>{len(b.ROLES)}</span></a>
     <a class="major" href="/?view=experiments">Experiments <span>{sum(stats.get('experiments',dict()).values())}</span></a>
     <a class="major" href="/?view=workflows">Supervisor trials</a>
     <h4>Channels</h4>{nav}</nav><section>

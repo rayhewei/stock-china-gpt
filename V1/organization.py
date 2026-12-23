@@ -1,4 +1,4 @@
-"""V1 organization. Roles are ephemeral, evidence and decisions are durable."""
+"""V1 organization. Individual journals and formal research decisions are stored separately."""
 import datetime as dt
 import hashlib
 import json
