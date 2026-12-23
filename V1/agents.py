@@ -302,5 +302,10 @@ if __name__=='__main__':
             gpu_status = subprocess.run([sys.executable,str(HERE/'gpu_transformer.py')],cwd=ROOT)
             if gpu_status.returncode:
                 print('GPU research unavailable',flush=True)
+        if (HERE/'state'/'architecture_study'/'10d15').exists():
+            if subprocess.run([sys.executable,str(HERE/'gpu_ten.py')],cwd=ROOT).returncode:
+                print('Ten-session GPU research unavailable',flush=True)
         subprocess.run([sys.executable,str(HERE/'forward.py')],cwd=ROOT,check=True)
+        if subprocess.run([sys.executable,str(HERE/'neural_audit.py')],cwd=ROOT).returncode:
+            print('Neural pair audit unavailable',flush=True)
     research(plan)

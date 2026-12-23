@@ -158,3 +158,19 @@ The Windows refresh invokes `python V1/forward.py` after scoring. Only a current
 The five-session control includes the original pretrained signals. Its volume variant requires three positive-volume sessions below their respective preceding 20-bar means followed by increasing volume on the signal day. GPU results are separated by checkpoint. Both horizons track the four base methods and the context study. Counts refer to stock-method calls, including paused research methods. They are not unique stocks or trade instructions.
 
 Outcomes are recorded once after the entire window matures, using V1 calendar spacing and next-open rules. V1/out/forward reports pending and settled calls separately. A blank precision means no settled calls. Management receives this evidence separately from retrospective scores. These records cannot authorize alerts or override independent review.
+
+## Ten-session neural research
+
+The local CUDA study uses two seeds per architecture. On a new installation run the following from the repository root with the configured CUDA runtime. Training replaces research weights for these configurations. Normal Windows refreshes only score the stored weights.
+
+```powershell
+python V1/architecture_study.py --horizon 10 --models transformer60 gru120
+python V1/gpu_ten.py
+python V1/neural_audit.py
+```
+
+Weights under V1/state/architecture_study/10d15 use pre-2025 training blocks. The target requires a tradable next open and a high strictly above 115% of entry in sessions 2–10. Each architecture averages its two scores. The 990 and 999 policies use the pooled 99th and 99.9th percentiles of 2025 scores, stored per checkpoint set. These percentiles are selection thresholds, not probabilities of success. Consensus requires both scores at or above their 99th percentile. Daily top-five ranking is a separate diagnostic. All policies observe ten-session spacing independently.
+
+V1/out/gpu10 contains exploratory results from 2026 onward. Coverage counts accepted mature calls divided by eligible mature stock dates. The December 22, 2026 study found 161 hits in 386 calls across 137 dates for transformer60_999. Its observed precision was 41.71% with a Wilson lower bound of 36.90% and coverage of 0.23%. The two top-five portfolios differed by 0.71 percentage points in favor of the GRU. The paired ten-date block interval ranged from −2.84 to +4.09 percentage points. The same historical data informed several model comparisons.
+
+The first same-day close after 15:15 Beijing time is recorded once under V1/state/forward/gpu10, separately from the original ledger. The version prefix identifies the weights. The forward.csv report excludes pending calls from precision. V1/out/neural_audit compares historical stock-method support and method-wide bounds for the five- and ten-session neural tracks. A passing historical screen alone cannot trigger an alert. The supervisor receives historical and prospective evidence separately. Weights and forward records stay on the Windows host.

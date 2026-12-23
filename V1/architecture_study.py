@@ -75,14 +75,14 @@ class Network(nn.Module):
         return self.generate(h) if pretrain else self.classify(h).squeeze(-1)
 
 
-def train(seed,name,blocks,device,folder):
+def train(seed,name,blocks,device,folder,horizon=5):
     config = CONFIGS[name]
     length = config[1]
     torch.manual_seed(seed)
     torch.cuda.reset_peak_memory_stats()
     net = Network(*config).cuda()
     data = [a.reshape(-1,length,*a.shape[2:]) for a in blocks]
-    info = dict(seed=seed,name=name,config=config,parameters=sum(p.numel() for p in net.parameters()),
+    info = dict(horizon=horizon,seed=seed,name=name,config=config,parameters=sum(p.numel() for p in net.parameters()),
                 bars=data[0].shape[0]*length,device=device)
     print(info,flush=True)
     start = time.perf_counter()
@@ -106,19 +106,21 @@ def main():
     parser.add_argument('--seeds',nargs='+',type=int,default=SEEDS)
     parser.add_argument('--models',nargs='+',choices=list(CONFIGS),default=list(CONFIGS))
     parser.add_argument('--resume',action='store_true',help='Reuse completed runs only with unchanged data and settings')
+    parser.add_argument('--horizon',type=int,choices=[5,10],default=5)
     args = parser.parse_args()
+    root = ROOT if args.horizon==5 else ROOT/'10d15'
     device = gpu.require_gpu()['gpu']
     torch.set_num_threads(3)
     frames,days = load_market()
-    sets = [s for d in frames.values() if (s:=training_blocks(d,days,240)) is not None]
+    sets = [s for d in frames.values() if (s:=training_blocks(d,days,240,args.horizon)) is not None]
     blocks = [torch.from_numpy(np.concatenate(a)).cuda() for a in zip(*sets)]
     blocks[2] = blocks[2].float()
     for seed in args.seeds:
-        folder = ROOT/str(seed)
+        folder = root/str(seed)
         folder.mkdir(parents=True,exist_ok=True)
         for name in args.models:
             if not args.resume or not all((folder/(name+ext)).exists() for ext in ('.json','.npz')):
-                train(seed,name,blocks,device,folder)
+                train(seed,name,blocks,device,folder,args.horizon)
 
 
 if __name__=='__main__':

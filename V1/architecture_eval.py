@@ -7,27 +7,30 @@ from market_data import HERE, features, targets, load_market
 OUT = HERE/'out'/'architecture_study'
 
 
-def panel(frames, days, until='2027-01-01'):
+def panel(frames, days, until='2027-01-01',horizon=5,include_pending=False):
     xs, rows, offset = [], [], 0
     for code,d in sorted(frames.items()):
         x = features(d)[0]
         xs.append(x)
         ix = days.get_indexer(d.date)
         end = np.flatnonzero((d.date>='2025-01-01') & (d.date<until) &
-                             (d.volume>0) & (np.arange(len(d))>=240) & (ix+5<len(days)))
+                             (d.volume>0) & (np.arange(len(d))>=240) & ((ix+horizon<len(days)) | include_pending))
         rows.append(pd.DataFrame(dict(code=code,day=ix[end],end=end+offset,
-                                      hit=targets(d,days)[end])))
+                                      hit=targets(d,days,horizon)[end])))
         offset += len(d)
-    return np.concatenate(xs),pd.concat(rows).sort_values(['day','code'],ignore_index=True)
+    data = pd.concat(rows).sort_values(['day','code'],ignore_index=True)
+    if include_pending:
+        data['hit'] = data.hit.astype('boolean').mask(data.day+horizon>=len(days))
+    return np.concatenate(xs),data
 
 
-def select(df,limit=None):
+def select(df,limit=None,horizon=5):
     last, chosen = {}, []
     ranked = df if limit is None else df[df.score>=limit]
     for day,g in ranked.groupby('day'):
         n = 0
         for r in g.sort_values('score',ascending=False,kind='stable').itertuples():
-            if day-last.get(r.code,-5)<5:
+            if day-last.get(r.code,-horizon)<horizon:
                 continue
             last[r.code] = day
             chosen.append(r.Index)
@@ -59,6 +62,20 @@ def interval(diff):
     return np.quantile(diff[idx].mean(axis=1),[.025,.975])
 
 
+def predictor(torch,flat,ends):
+    @torch.inference_mode()
+    def infer(net,path,length):
+        with np.load(path,allow_pickle=False) as weights:
+            net.load_state_dict({k:torch.from_numpy(v) for k,v in weights.items()})
+        net.cuda().eval()
+        offsets = torch.arange(1-length,1,device='cuda')
+        with torch.autocast('cuda',dtype=torch.float16):
+            return torch.cat([net(flat[e[:,None]+offsets])[:,-1].float().sigmoid()
+                              for e in ends.split(512)]).cpu().numpy()
+
+    return infer
+
+
 def main(study=None,challenger=None,seeds=None):
     from architecture_study import CONFIGS, Network, ROOT, SEEDS, torch, gpu
     from train_gpt import MarketGPT
@@ -76,15 +93,7 @@ def main(study=None,challenger=None,seeds=None):
     out.mkdir(parents=True,exist_ok=True)
     results,daily = [],{}
 
-    @torch.inference_mode()
-    def infer(net,path,length):
-        with np.load(path,allow_pickle=False) as weights:
-            net.load_state_dict({k:torch.from_numpy(v) for k,v in weights.items()})
-        net.cuda().eval()
-        offsets = torch.arange(1-length,1,device='cuda')
-        with torch.autocast('cuda',dtype=torch.float16):
-            return torch.cat([net(flat[e[:,None]+offsets])[:,-1].float().sigmoid()
-                              for e in ends.split(512)]).cpu().numpy()
+    infer = predictor(torch,flat,ends)
 
     def record(name,seed,scores,params):
         metrics,series = compare(data,split,scores)

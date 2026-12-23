@@ -35,22 +35,23 @@ def load_market():
     return frames,calendar
 
 
-def targets(d,calendar):
+def targets(d,calendar,horizon=5):
+    factor = {5:110,10:115}[horizon]
     p = d.set_index('date').reindex(calendar)
     entry = (p.open*1000).round().shift(-1)
     tradable = ((p.high>p.low)&(p.volume>0)).shift(-1,fill_value=False)
-    peak = (p.high.where(p.volume>0)*1000).round().rolling(4,min_periods=1).max().shift(-5)
-    return (tradable & (10*peak>11*entry)).to_numpy()[calendar.get_indexer(d.date)]
+    peak = (p.high.where(p.volume>0)*1000).round().rolling(horizon-1,min_periods=1).max().shift(-horizon)
+    return (tradable & (100*peak>factor*entry)).to_numpy()[calendar.get_indexer(d.date)]
 
 
-def training_blocks(d,calendar,length=LENGTH):
+def training_blocks(d,calendar,length=LENGTH,horizon=5):
     # Never compute a training label from a bar in the validation or test period.
     train = calendar[calendar<CUTOFF]
     d = d[d.date<CUTOFF]
     if len(d)<length+1:
         return
     x,t = features(d)
-    y = targets(d,train)
-    valid = (train.get_indexer(d.date)+5<len(train)) & (d.volume.to_numpy()>0)
+    y = targets(d,train,horizon)
+    valid = (train.get_indexer(d.date)+horizon<len(train)) & (d.volume.to_numpy()>0)
     n = ((len(d)-1)//length)*length
     return tuple(a[:n].reshape((-1,length)+a.shape[1:]) for a in (x,t[1:],y,valid))

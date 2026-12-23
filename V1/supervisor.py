@@ -177,6 +177,13 @@ def manage(now,status):
     forward = read(api.HERE/'out'/'forward'/'summary.json')
     if forward and forward['asof']==evidence['close'].get('asof'):
         evidence['prospective_only'] = forward
+    gpu10 = read(api.HERE/'out'/'gpu10'/'summary.json')
+    if gpu10 and gpu10['asof']==evidence['close'].get('asof'):
+        evidence['gpu10_exploratory'] = gpu10['results']
+        evidence['gpu10_forward'] = gpu10.get('prospective',{})
+    neural = read(api.HERE/'out'/'neural_audit'/'summary.json')
+    if neural and neural['asof']==evidence['close'].get('asof'):
+        evidence['exploratory_pair_support'] = neural
     evidence['management'] = {}
     evidence['diagnostics'] = diagnostics(api.SLOT,api.MEM)
     history = sorted((HOME/'organization').glob('*.json'))
