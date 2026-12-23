@@ -24,9 +24,9 @@ check 只在本机生成报告。nightly 还会修改模型登记文件 registry
 - 工作日北京时间 15:38 更新评估。仅当行情日期为当天、全池至少 95% 代码更新、个股策略至少 10 次且交易口径命中率超过 90%、策略覆盖至少 30 个信号日期且 95% Wilson 下限超过 90%、策略处于启用状态时，才通过仓库密钥 SLACK 对应的 Slack API 令牌和 SLACK_TEAM、SLACK_CHANNEL 指定的工作区及收件人或 Incoming Webhook 提醒。重复手动运行 daily 可能重复发送。check 不发送。
 - 每晚 22:18 以日期为种子生成随机交互特征逻辑回归并回测。每周首轮用历史 Wilson 下限选出上周最佳候选，先观察入围后的新数据。至少 20 个信号日且候选有 100 个到期样本，优于同期基础方法和已推广模型才推广。每月首轮按近 90 天淘汰不再领先的挑战者，暂停近期样本至少 100 且命中率低于自身全期 90% 的基础模型，恢复后可重新启用。基础模型保留用于对照。状态写回主分支，GitHub 的随机模型流程可独立运行，另有本地 GPT-6.3 研究任务。
 
-## Twenty-role research organization
+## Twenty-six-role research organization
 
-V1 has 15 research roles and five management roles. Each LLM role uses an ephemeral GPT-6.3 Astra Codex session. A separate Python watchdog checks persisted results even if LLM access fails. Research decisions use the existing independent reviews and validation rules. The managers cannot edit code, loosen thresholds, authorize trading or send alerts.
+V1 has 21 research roles and five management roles. Each LLM role uses an ephemeral GPT-6.3 Astra Codex session. A separate Python watchdog checks persisted results even if LLM access fails. Research decisions use the existing independent reviews and validation rules. The managers cannot edit code, loosen thresholds, authorize trading or send alerts.
 
 | Management role | Work |
 | --- | --- |
@@ -38,7 +38,7 @@ V1 has 15 research roles and five management roles. Each LLM role uses an epheme
 
 Run `V1/install.ps1` to install all three Windows tasks. Use `V1/install.ps1 -ManagementOnly` to preserve the existing research task. The host uses China Standard Time. A signed-in session is required. Disable all three tasks to stop local automation.
 
-- StockChinaGPT-V1-Supervisor checks four tracks every 15 minutes. It requests at most two restarts per research slot with a ten-minute startup grace period, at least 15 minutes between attempts and a four-hour window. It leaves a running task alone. Task Scheduler enforces the 75-minute research limit. Old missed slots remain in the audit. Incomplete plans with an obsolete close move to superseded when a newer close covers at least 95% of tickers. Completed decisions stay frozen.
+- StockChinaGPT-V1-Supervisor checks five tracks every 15 minutes. It requests at most two restarts per research slot with a ten-minute startup grace period, at least 15 minutes between attempts and a four-hour window. It leaves a running task alone. Task Scheduler enforces the 75-minute research limit. Old missed slots remain in the audit. Incomplete plans with an obsolete close move to superseded when a newer close covers at least 95% of tickers. Completed decisions stay frozen.
 - StockChinaGPT-V1-Management checks for due reviews every 15 minutes. Validated answers are cached by period. A quota error pauses further management calls for an hour. Reviews get four attempts per period. A timed-out role can receive one additional probe after a later successful chief review. Existing assignments can cover an outage for up to 26 hours. Default research can continue without management input.
 - From 21:00 to 06:00 management attempts one isolated GPU study per evening slot when research is idle, at least 2,400 MiB are free and GPU utilization is at most 50%. Two daily seeds compare a challenger against the 60-bar Transformer and original checkpoint. There are at most two training attempts. The managed study includes mature signals from 2026 onward. Repeated historical comparisons are exploratory. No automatic production checkpoint changes occur.
 
@@ -174,3 +174,20 @@ Weights under V1/state/architecture_study/10d15 use pre-2025 training blocks. Th
 V1/out/gpu10 contains exploratory results from 2026 onward. Coverage counts accepted mature calls divided by eligible mature stock dates. The December 22, 2026 study found 161 hits in 386 calls across 137 dates for transformer60_999. Its observed precision was 41.71% with a Wilson lower bound of 36.90% and coverage of 0.23%. The two top-five portfolios differed by 0.71 percentage points in favor of the GRU. The paired ten-date block interval ranged from −2.84 to +4.09 percentage points. The same historical data informed several model comparisons.
 
 The first same-day close after 15:15 Beijing time is recorded once under V1/state/forward/gpu10, separately from the original ledger. The version prefix identifies the weights. The forward.csv report excludes pending calls from precision. V1/out/neural_audit compares historical stock-method support and method-wide bounds for the five- and ten-session neural tracks. A passing historical screen alone cannot trigger an alert. The supervisor receives historical and prospective evidence separately. Weights and forward records stay on the Windows host.
+
+## Visual candlestick research
+
+The existing local Windows research task runs this track after the daily models. With the local GPU environment installed, run the following from V1 to resume the track manually.
+
+```powershell
+python -c "import agents, vision; vision.daily(agents)"
+```
+
+Each new close triggers one RTX 3060 experiment. The chart designer, visual pattern analyst, CNN researcher, vision Transformer researcher, multimodal researcher and independent vision auditor use GPT-6.3 Astra to review quantitative evidence. Python renders and analyzes the images. The LLM roles receive aggregate measurements. The director and supervisor receive review findings. Checkpoints in memory/vision allow unfinished reviews to resume and identical evidence to be reused. No visual policy can publish a Slack alert or modify a registry.
+
+- vision_gpu.py builds two causal image views per eligible stock from 20 and 60 local bars. Each view has 24 vertical bins and separate rising body, falling body, wick, volume and trailing MA5 planes. The shorter view repeats each column three times. The neural networks see no ticker, date, label or future bar.
+- A CNN, residual CNN, patch Transformer and contrastively pretrained CNN compete with a numerical OHLCV Transformer on identical windows. The contrastive model learns agreement under random volume and MA channel masking for 150 steps before fine tuning. The hybrid averages CNN and numerical probabilities. All models use two outputs with separate execution labels.
+- The first run samples 3.5% of eligible 2015–2024 windows, requires the entire ten-session outcome by the training cutoff and draws 600 batches of 384 with replacement. Thresholds use a seeded 10% sample of 2025 scores. Local weights and thresholds stay frozen in state/vision. The initial study uses one seed. Changes to architecture, calibration or policy require a new version and a separate forward ledger.
+- out/vision/summary.json reports exploratory 2026 and later results for each horizon. The daily top five use a per-method, per-stock cooldown of five or ten exchange sessions. Paired 95% intervals compare daily precision with the numerical control using 5,000 circular ten-session block resamples. They do not adjust for multiple comparisons. Calls and outcomes are in calls_5.csv and calls_10.csv. Files incumbent_5.json and incumbent_10.json compare the daily top five against existing V1 models on common dates. Eligible stock histories can differ.
+- The abstention test takes the numerical 99th percentile calls and retains those at or above the 95th percentile of mean visual score. The existing-model comparison applies the same visual cutoff to matched pretrained and transformer60_999 calls. Compare hits, sample sizes and coverage together. These are different signal budgets.
+- Only same-day data after 15:15 Shanghai time may enter state/forward/vision. This ledger records experimental calls separately by model and threshold version. Evaluation uses next-open entry, no locked entries, and strict sellable gains above 10% on sessions 2–5 or 15% on sessions 2–10. Immature outcomes stay pending. Survivor selection, unadjusted corporate actions, reused evaluation data and missed closes limit interpretation.

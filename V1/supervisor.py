@@ -11,6 +11,7 @@ HOME = api.HERE/'state'/'supervisor'
 STATUS = HOME/'health.json'
 PLAN = HOME/'plan.json'
 TRACKS = {
+    'vision': 'chart_designer visual_pattern_analyst cnn_researcher vision_transformer_researcher multimodal_researcher vision_auditor',
     'quant': 'director market quant candidates experiment reviewer evolution',
     'candles': 'results reviewer evolution',
     'discovery': 'gap_analyst research_explorer feature_engineer research_architect',
@@ -34,7 +35,7 @@ def read(path):
 def paths(slot,mem):
     day = slot.date().isoformat()
     key = slot.strftime('%Y-%m-%d-%H%M')+'.json'
-    return dict(quant=mem/key,candles=mem/'candles'/key,
+    return dict(vision=mem/'vision'/key,quant=mem/key,candles=mem/'candles'/key,
                 discovery=mem/'discovery'/(day+'.json'),synthesis=mem/'synthesis'/(day+'.json'))
 
 
@@ -75,12 +76,15 @@ def audit(slot,mem):
             focus=r.get('management',{}).get('focus')) for r in records[-8:]]
     first = min((f.stem[:10] for f in mem.glob('????-??-??-????.json')),default=slot.date().isoformat())
     missed = []
+    vision_start = min((f.stem for f in (mem/'vision').glob('????-??-??-????.json')),default='9999')
     for i in range(30):
         for hour in (8,12,16,20):
             when = (slot-dt.timedelta(days=i)).replace(hour=hour)
             if first<when.date().isoformat() and when<=slot:
                 for name,path in paths(when,mem).items():
-                    if not path.exists() and (hour==8 or name in ('quant','candles')):
+                    if name=='vision' and path.stem<vision_start:
+                        continue
+                    if not path.exists() and (hour==8 or name in ('quant','candles','vision')):
                         missed.append([when.isoformat(),name])
     return dict(decisions=counts,observed_roles_done_expected=roles,missing_records=missed,recent=recent)
 
@@ -174,6 +178,9 @@ def manage(now,status):
     study = read(api.HERE/'out'/'context'/'summary.json')
     if study and study['asof']==evidence['close'].get('asof'):
         evidence['context_study'] = study
+    vision = read(paths(api.SLOT,api.MEM)['vision'])
+    if vision.get('complete') and vision.get('asof')==evidence['close'].get('asof'):
+        evidence['visual_research'] = {k:vision[k] for k in ('vision_auditor','multimodal_researcher')}
     forward = read(api.HERE/'out'/'forward'/'summary.json')
     if forward and forward['asof']==evidence['close'].get('asof'):
         evidence['prospective_only'] = forward

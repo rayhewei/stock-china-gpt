@@ -1,4 +1,4 @@
-"""Fifteen research roles with independent quantitative and candle reviews."""
+"""Twenty-one research roles with independent quantitative and candle reviews."""
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import time
@@ -60,7 +60,14 @@ def ask(role,task,context):
         out = Path(tmp)/'answer'
         cmd = [exe,'exec','--ignore-user-config','--skip-git-repo-check','--ephemeral','-m',MODEL,
                '-s','read-only','-c','model_reasoning_effort="low"','-c','web_search="'+('live' if role in ('market','research_explorer') else 'disabled')+'"','-o',str(out),'-']
-        prompt = f'V1 {role}. {RULES}\n{DESC}\n{task}\nEvidence:\n{context}'
+        rules = RULES
+        if role.startswith(('chart_', 'visual_', 'cnn_', 'vision_', 'multimodal_')):
+            rules = RULES.replace('>10% over entry\non sessions 2-5',
+                '>10% on sessions 2-5 or separately >15% on sessions 2-10 over entry')
+            rules += (' Visual inputs are trailing normalized 20/60 bar OHLCV images with wick, body, volume and MA5.'
+                      ' Trained before 2025, thresholds from 2025. Paired95 measures daily top-five precision difference'
+                      ' vs numeric Transformer. Reused 2026 is exploratory. Forward results separate. No promotion.')
+        prompt = f'V1 {role}. {rules}\n{DESC}\n{task}\nEvidence:\n{context}'
         p = subprocess.run(cmd,input=prompt.encode(),cwd=tmp,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=240)
         if p.returncode or not out.exists():
             raise RuntimeError(role+' failed '+p.stderr.decode(errors='replace')[-400:])
@@ -199,6 +206,12 @@ def cycle():
         save(file,record)
     if 'director' not in record:
         record['management'] = assignment()
+        review = MEM/'vision'/(SLOT.strftime('%Y-%m-%d-%H%M')+'.json')
+        if review.exists():
+            vision = json.loads(review.read_text(encoding='utf8'))
+            if vision.get('asof')==json.loads(record['metrics']['summary.json'])['asof']:
+                record['visual_lessons'] = {k:vision.get(k) for k in
+                    ('vision_auditor','multimodal_researcher','visual_pattern_analyst')}
         context_path = HERE/'out'/'context'/'summary.json'
         if context_path.exists():
             study = json.loads(context_path.read_text())
@@ -265,9 +278,9 @@ def cycle():
 
 
 def research(plan):
-    import discovery, synthesis, traceback
+    import discovery, synthesis, traceback, vision
     api = sys.modules[__name__]
-    jobs = dict(quant=cycle,candles=candle_cycle,discovery=lambda: discovery.daily(api),
+    jobs = dict(vision=lambda: vision.daily(api),quant=cycle,candles=candle_cycle,discovery=lambda: discovery.daily(api),
                 synthesis=lambda: synthesis.daily(api))
     # Preserve prerequisites. On recovery move an independent pending job first.
     if plan.get('priority')=='discovery' and (MEM/'discovery'/(TODAY+'.json')).exists():
