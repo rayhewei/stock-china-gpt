@@ -26,6 +26,12 @@ def main():
         return
     record['attempts'] += 1
     api.save(manifest,record)
+    import dispatch
+    with dispatch.measure(api.HERE,'nightly','gpu_job'):
+        train_pair(plan,folder,record,manifest)
+
+
+def train_pair(plan,folder,record,manifest):
     import architecture_study as train
     import architecture_eval as evaluate
     challenger = record['challenger']
@@ -53,4 +59,7 @@ def main():
 
 
 if __name__=='__main__':
-    main()
+    import dispatch
+    with dispatch.worker(api.HERE) as acquired:
+        if acquired:
+            main()

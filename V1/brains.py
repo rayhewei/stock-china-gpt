@@ -7,8 +7,9 @@ import time
 
 import agents
 import brain_memory as memory
-from collaboration import board
+from collaboration import board, assignments
 import organization as org
+import research_policy as policy
 
 
 # These mandates persist across assignments. Each turn the model chooses the
@@ -22,9 +23,9 @@ MANDATES = {
     'ten_quant': 'Separate momentum from shared sector and market exposures over ten sessions.',
     'ten_engineer': 'Translate ten-session hypotheses into reproducible minimal rules.',
     'ten_evaluator': 'Stress ten-session results against dates, sample size and matched controls.',
-    'chief_supervisor': 'Find the largest evidence gap and direct the next falsifiable cross-team test.',
+    'chief_supervisor': 'Allocate tests to demonstrable evidence gaps, factoring in cost, failures and settled incremental precision.',
     'organization_architect': 'Find duplicated research and identify a better division of labor.',
-    'operations_manager': 'Locate a recurring research bottleneck and test a recovery priority.',
+    'operations_manager': 'Compare requested and executed priorities. Recover overdue work and incomplete forward capture.',
     'performance_auditor': 'Test whether higher throughput is producing credible evidence.',
     'resource_manager': 'Assess whether the marginal research value justifies compute cost.',
     'chart_designer': 'Audit chart representation and whether a new controlled rendering is warranted.',
@@ -36,14 +37,17 @@ MANDATES = {
     'gap_analyst': 'Identify a missing observable or an untested source of predictive information.',
     'research_explorer': 'Develop a new causal explanation beyond the current feature families.',
     'feature_engineer': 'Derive an implementable point-in-time feature and test a simpler proxy.',
-    'research_architect': 'Test whether a new family adds information beyond correlated predictors.',
+    'research_architect': 'Maintain competing explanations and require comparison against the strongest simpler control.',
     'research_synthesis': 'Reconcile conflicting research by testing a common explanation.',
     'ensemble_learning': 'Assess whether joint signals beat their components at adequate coverage.',
     'contradiction_analysis': 'Investigate a sign reversal across subgroups, targets or time.',
-    'meta_learning': 'Distill which findings replicate and which should be retired.',
+    'meta_learning': 'Consolidate failed and repeated experiments. Identify distinct follow-ups and reproducible findings.',
     'experiment': 'Study how sensitive historical comparisons are to stress-window choice.',
     **{k:v for k,v in org.TASKS.items() if k in (org.TEAMS['alternative']+' failure_analyst regime_analyst').split()},
     **org.AUDITS,
+    'sector_network': 'Verify point-in-time sector coverage before testing sector effects. Never substitute peers for missing industry history.',
+    'fundamentals': 'Verify historical reporting lag and disclosure coverage before testing earnings or ROE.',
+    'forward_auditor': org.AUDITS['forward_auditor']+' Check that each close and source has a timely immutable receipt.',
 }
 START = 'Autonomous research. '
 PURPOSE = ('Seek independently validated precision above 90% separately for the two targets. '
@@ -59,9 +63,10 @@ SOURCES = {
 PLAN = """Use your own prior work to choose one new falsifiable question or refine your last one.
 Prefer a new measurable test over repeating the supplied results. Use the supplied lab catalog,
 or inspect a report if more appropriate to your mandate. Explain one expected outcome and what
-would disprove it. Return ONLY JSON with exactly goal, expected, falsifier (short strings), action.
+would disprove it. Return ONLY JSON with required keys goal, expected, falsifier (short strings), action.
 For a test, action is {"tool":"test","spec":<a catalog experiment object>}.
 For a report use {"tool":"inspect","source":"forward","horizon":5} with an allowed source and horizon.
+Use readiness counts and prior failures. Do not repeat a same-close rule with different stress dates.
 Do not invent fields, use missing feeds as facts or send commands."""
 REFLECT = """Your plan is frozen. Evaluate the measured evidence against your own falsifier.
 Account for dates, coverage, controls, uncertainty, selection and missing evidence.
@@ -103,8 +108,10 @@ def recipients(role):
 def validate_plan(role, value):
     import brain_lab
     _strings(value, ('goal','expected','falsifier'))
-    if set(value)!={'goal','expected','falsifier','action'} or not isinstance(value['action'], dict):
+    if set(value)-{'assignment'}!={'goal','expected','falsifier','action'} or not isinstance(value['action'], dict):
         raise ValueError('Invalid plan')
+    if 'assignment' in value:
+        value['assignment'] = assignments.validate(role,value['assignment'])
     action = value['action']
     if set(action)=={'tool','spec'} and action['tool']=='test':
         action['spec'] = brain_lab.validate(action['spec'])
@@ -180,6 +187,12 @@ def planning_context(root, day, role):
     ctx = dict(asof=day, mandate=MANDATES[role], allowed_horizons=horizons(role),
                lab=brain_lab.catalog(root, day), reports={k:SOURCES[k] for k in sources(role)},
                own_journal=memory.recall(root, role, day, limit=3))
+    ctx.update(policy.context(root,day,role))
+    if role in ('chief_supervisor','research_architect','operations_manager','meta_learning'):
+        card = org.read(root/'state'/'supervisor'/'portfolio.json')
+        if card.get('asof')==day:
+            ctx.update(forward_status=card['forward'],competition=card['candidates'][:12],
+                       unresolved=card['assignments']['counts'])
     if role=='chief_supervisor':
         ctx['recent_measurements'] = memory.findings(root, day)
     if role not in board.PRIVATE and role!='experiment':
@@ -187,17 +200,14 @@ def planning_context(root, day, role):
             rows = db.execute("""SELECT role,plan,reflection FROM sessions WHERE asof<=?
                 AND asof>=? AND reflection IS NOT NULL ORDER BY asof DESC, rowid DESC LIMIT 160""",
                 (day, (dt.date.fromisoformat(day)-dt.timedelta(days=7)).isoformat()))
-            inbox, tested = [], []
+            tested = []
             for row in rows:
                 if row['role'] in board.PRIVATE:
                     continue
                 action = json.loads(row['plan'])['action']
-                notes = json.loads(row['reflection'])
-                if notes['recipient']==role and len(inbox)<3:
-                    inbox.append(dict(author=row['role'], question=notes['next'], action=action))
                 if action['tool']=='test' and len(tested)<12:
                     tested.append(action['spec'])
-            ctx.update(questions=inbox, recent_tests_to_avoid=tested)
+            ctx.update(questions=assignments.inbox(root,day,role),recent_tests_to_avoid=tested)
     return ctx
 
 
@@ -218,6 +228,7 @@ def share(root):
                     pid = board.post(channel, role, day, 'cross-team-collaboration', body,
                                      'state/brains/research.db#'+role+'/'+day)
             db.execute('UPDATE sessions SET posted=? WHERE role=? AND asof=?', (pid,role,day))
+    assignments.sync(root,org.read(root/'out'/'summary.json').get('asof',dt.datetime.now(memory.ZONE).date().isoformat()))
 
 
 def turn(api, role=None):
@@ -236,11 +247,28 @@ def turn(api, role=None):
             context = planning_context(root, day, role)
             if not memory.charge(root, job, 'plan'):
                 return dict(state, state='deferred')
-            reply = api.ask(role, START+PURPOSE+PLAN, json.dumps(context, allow_nan=False))
-            memory.save(root, job, 'plan', validate_plan(role, json.loads(reply)))
+            question = PLAN+assignments.PROMPT if context.get('questions') else PLAN
+            reply = api.ask(role, START+PURPOSE+question, json.dumps(context, allow_nan=False))
+            proposal = validate_plan(role,json.loads(reply))
+            if proposal.get('assignment'):
+                assignments.check(root,day,role,proposal)
+            memory.save(root, job, 'plan',proposal)
         plan = validate_plan(role, json.loads(job['plan']))
+        if plan.get('assignment'):
+            assignments.sync(root,day)
         if not job['observation']:
-            memory.save(root, job, 'observation', observe(root, day, plan))
+            gate = policy.check(root,day,role,plan)
+            registered = memory.preregister(root,job,plan,gate)
+            if not registered['gate']['allowed']:
+                gate = registered['gate']
+            observation = observe(root,day,plan) if gate['allowed'] else policy.blocked(gate)
+            observation['registration'] = registered
+            observation['policy'] = gate
+            if 'full' in observation['result']:
+                comparison = policy.challenge(observation['result'])
+                observation['result']['challenge'] = comparison
+                observation['summary']['challenge'] = comparison['status']
+            memory.save(root,job,'observation',observation)
         evidence = json.loads(job['observation'])['result']
         context = dict(asof=day, mandate=MANDATES[role], plan=plan, result=evidence,
                        allowed_recipients=recipients(role))
@@ -279,6 +307,10 @@ def tick(api, health):
                 or not 0<=time.time()-dt.datetime.fromisoformat(watch['time']).timestamp()<1200):
             return dict(state='deferred')
     share(api.HERE)
+    import challengers
+    review = challengers.review_one(api,org.snapshot(api.HERE/'out'))
+    if review:
+        return review
     return turn(api)
 
 

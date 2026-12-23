@@ -122,13 +122,10 @@ def _metric(rows):
                 precision=round(float(s.precision),6),lower95=round(float(s.lower95),6))
 
 
-def run(root,day,action):
-    """Match all comparisons on feature availability. Count locked entries as misses."""
+def selection(d,plan):
+    """Use identical causal clauses and observability rules on historical and future rows."""
     import numpy as np
     import pandas as pd
-    from context_study import paired_interval
-    plan = validate(action)
-    d = _mature(_freeze(root,day),day,plan['horizon'])
     fields = {k for name in plan['filters'] for k in NEEDS[name]}
     fields.update(c['field'] for c in plan['conditions'])
     available = d.breakout.eq(True)
@@ -143,7 +140,16 @@ def run(root,day,action):
     for term in plan['conditions']:
         k,op,v = term['field'],term['op'],term['value']
         clauses[k+op+str(v)] = base[k].ge(v) if op=='>=' else base[k].lt(v)
-    matrix = pd.DataFrame(clauses,index=base.index)
+    return base,pd.DataFrame(clauses,index=base.index)
+
+
+def run(root,day,action):
+    """Match all comparisons on feature availability. Count locked entries as misses."""
+    from context_study import paired_interval
+    plan = validate(action)
+    d = _mature(_freeze(root,day),day,plan['horizon'])
+    base,matrix = selection(d,plan)
+    clauses = list(matrix.columns)
     selected = matrix.all(axis=1)
     stress = {'early':base.date.le('2026-06-30'),
               'late':base.date.between('2026-07-01','2026-12-31'),

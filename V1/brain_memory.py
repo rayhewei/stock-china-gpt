@@ -78,13 +78,20 @@ def claim(root, day, model, role=None):
             return 'budget'
         if db.execute('SELECT 1 FROM sessions WHERE expires>?', (now,)).fetchone():
             return 'busy'
+        if (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='challenges'").fetchone()
+                and db.execute('SELECT 1 FROM challenges WHERE until>?',(now,)).fetchone()):
+            return 'busy'
         # A killed worker still spent its attempt. A stored observation can be reviewed
         # on a later close without replaying the experiment on different data.
         db.execute("""UPDATE sessions SET owner=NULL, expires=0, failures=failures+1,
                    error='Interrupted' WHERE owner IS NOT NULL""")
         previous = dict(db.execute("""SELECT role,max(asof) FROM sessions
                         WHERE reflection IS NOT NULL GROUP BY role"""))
-        roster = [role] if role else sorted(ORDER, key=lambda r: previous.get(r, ''))
+        score = organization.read(root/'state'/'supervisor'/'portfolio.json')
+        priority = score.get('allocation',[]) if score.get('asof')==day else []
+        if len(priority)!=len(ORDER) or set(priority)!=set(ORDER):
+            priority = ORDER
+        roster = [role] if role else sorted(priority, key=lambda r: previous.get(r, ''))
         for name in roster:
             row = db.execute("""SELECT * FROM sessions WHERE role=? AND asof<=?
                 AND reflection IS NULL AND observation IS NOT NULL AND failures<2
@@ -137,6 +144,24 @@ def save(root, job, stage, data):
     with connect(root) as db:
         _update(db, job, stage+'=?,error=NULL,failures=0,retry=0'+release, (encoded,))
     job[stage] = encoded
+
+
+def preregister(root, job, plan, gate):
+    """Pin the actual hypothesis and policy check before any tool accesses labels."""
+    identity = organization.fingerprint(plan)
+    with connect(root) as db:
+        db.execute('BEGIN IMMEDIATE')
+        _update(db, job, 'expires=?', (time.time()+600,))
+        db.execute("""CREATE TABLE IF NOT EXISTS registrations(
+                    role TEXT,asof TEXT,identity TEXT,stamp REAL,gate TEXT,
+                    PRIMARY KEY(role,asof))""")
+        db.execute('INSERT OR IGNORE INTO registrations VALUES(?,?,?,?,?)',
+                   (job['role'],job['asof'],identity,time.time(),json.dumps(gate,allow_nan=False)))
+        row = db.execute('SELECT * FROM registrations WHERE role=? AND asof=?',
+                         (job['role'],job['asof'])).fetchone()
+        if identity!=row['identity']:
+            raise ValueError('Registered plan changed')
+        return dict(identity=identity,stamp=row['stamp'],gate=json.loads(row['gate']))
 
 
 def fail(root, job, exc):

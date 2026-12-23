@@ -167,7 +167,9 @@ def daily(api):
     prior = OUT/'summary.json'
     cached = forward.read(prior) if prior.exists() else {}
     if (cached.get('asof'),cached.get('universe'))!=(close['asof'],close['total']):
-        subprocess.run([sys.executable,str(HERE/'vision_gpu.py')],check=True,cwd=HERE)
+        import dispatch
+        with dispatch.measure(HERE,'vision','gpu_job'):
+            subprocess.run([sys.executable,str(HERE/'vision_gpu.py')],check=True,cwd=HERE)
         evidence = report()
     else:
         evidence = cached

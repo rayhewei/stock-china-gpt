@@ -46,7 +46,8 @@ class OrganizationTests(unittest.TestCase):
             return 'hypothesis'
         with patch.multiple(agents,MEM=self.home,HERE=self.home),patch.object(
                 org,'snapshot',return_value=self.day),patch.object(org,'evidence',return_value={}),patch.object(
-                org,'replay',return_value=dict(horizon=10)) as replay,patch.object(agents,'ask') as ask:
+                org,'replay',return_value=dict(horizon=10)) as replay,patch.object(agents,'ask') as ask,patch(
+                'research_policy.filter_check',return_value=dict(allowed=True)):
             ask.side_effect = ['completed',RuntimeError('usage limit')]
             with self.assertRaises(RuntimeError):
                 org.daily(agents)

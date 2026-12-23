@@ -184,20 +184,27 @@ def notes(mem,day):
     for track in TRACKS:
         r = read(mem/track/(day+'.json'))
         if r.get('complete'):
-            result[track] = {k:r[k] for k in TRACKS[track].split()}
+            result[track] = (dict(decision=r['decision']) if track=='validation'
+                             else {k:r[k] for k in TRACKS[track].split()})
     return result
 
 
-def daily(api):
+def daily(api,only=None):
     root = api.HERE/'out'
     day = snapshot(root)
-    if all(read(api.MEM/k/(day+'.json')).get('complete') for k in TRACKS):
+    selected = TRACKS if only is None else {only:TRACKS[only]}
+    if all(read(api.MEM/k/(day+'.json')).get('complete') for k in selected):
         return
     common = evidence(api,day)
+    if 'allowed' in common:
+        from research_policy import readiness
+        visible = readiness(api.HERE,day)
+        common['readiness'] = visible
+        common['allowed'] = [k for k in common['allowed'] if visible['horizons']['10']['filters'].get(k)]
     previous = sorted((api.MEM/'ten').glob('????-??-??.json'))
     common['past'] = [read(p).get('ten_engineer') for p in previous[-12:] if p.stem<day]
     errors = []
-    for track,roles in TRACKS.items():
+    for track,roles in selected.items():
         path = api.MEM/track/(day+'.json')
         path.parent.mkdir(parents=True,exist_ok=True)
         state = read(path) or dict(date=day,model=api.MODEL,track=track)
@@ -225,7 +232,14 @@ def daily(api):
                             state['results'] = replay(root,day,state['ten_engineer']['filters'],parent['failure']['experiment']['stress'])
                             api.save(path,state)
                     ctx['work'] = state
-                    state[role] = response(api,role,TASKS[role],ctx)
+                    answer = response(api,role,TASKS[role],ctx)
+                    if role=='ten_engineer':
+                        from research_policy import filter_check
+                        gate = filter_check(api.HERE,day,10,answer['filters'])
+                        if not gate['allowed']:
+                            raise ValueError('No joint point-in-time coverage for ten-session proposal')
+                        state['eligibility'] = gate
+                    state[role] = answer
                 api.save(path,state)
             except Exception as exc:
                 errors.append((role,str(exc)[-250:]))

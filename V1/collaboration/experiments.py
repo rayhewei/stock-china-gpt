@@ -1,4 +1,5 @@
-"""Only replay allowlisted Boolean filters, with immutable per-close inputs."""
+"""Allowlisted offline replays and matched, prospective shadow policies."""
+import datetime as dt
 import json
 import time
 import shutil
@@ -114,28 +115,121 @@ def run_one():
     return task['id']
 
 
+def implementation():
+    """Bind lab approvals to the actual code for candidate identity, inputs and labels."""
+    root = Path(__file__).resolve().parents[1]
+    return org.fingerprint({name:(root/name).read_text(encoding='utf8') for name in
+        ('brain_lab.py','organization.py','context_study.py','run.py','research_policy.py')})
+
+
+def _challengers(horizon,day,cutoff):
+    import brain_lab as lab
+    import brain_memory as memory
+    import research_policy
+    root = b.DB.parent.parent/'supervisor'/'challengers'
+    if not horizon or not (root/'approved').is_dir():
+        return []
+    digest = implementation()
+    public = set(b.ROLES)-b.PRIVATE-memory.WEB-{'experiment','chief_supervisor'}
+    keys = {'role','day','horizon','spec','approved','reviewer','chief_supervisor','method','implementation'}
+    eligible = []
+    for path in (root/'approved').glob('board_lab_*.json'):
+        try:
+            item = org.read(path)
+            if (not isinstance(item,dict) or set(item)!=keys or item['role'] not in public
+                    or type(item['horizon']) is not int or item['horizon']!=horizon
+                    or item['reviewer'] is not True or item['chief_supervisor'] is not True
+                    or item['implementation']!=digest):
+                continue
+            design = dt.date.fromisoformat(item['day']).isoformat()
+            close = dt.datetime.fromisoformat(design+'T15:15:00+08:00').timestamp()
+            approved = item['approved']
+            if (design!=item['day'] or design>=day or type(approved) not in (int,float)
+                    or not close<=approved<cutoff):
+                continue
+            spec = lab.validate(item['spec'])
+            method = 'board_lab_'+research_policy.signature(spec)[:24]
+            if (spec!=item['spec'] or spec['horizon']!=horizon
+                    or item['method']!=method or path.stem!=method):
+                continue
+            retired = root/'retired'/path.name
+            if retired.exists():
+                stop = org.read(retired)
+                # Only pre-open decisions may change today's comparison population.
+                if (stop['method']!=method or type(stop['retired']) not in (int,float)
+                        or not cutoff<=stop['retired']<float('inf')):
+                    continue
+            eligible.append(item)
+        except (OSError,ValueError,TypeError,KeyError,OverflowError):
+            # A malformed receipt has no authority and must not block board controls.
+            continue
+    return sorted(eligible,key=lambda row:(row['approved'],row['method']),reverse=True)[:30]
+
+
+def _lab_arms(live,day,candidates,board_filters):
+    import brain_lab as lab
+    import pandas as pd
+    import research_policy
+    if not candidates:
+        return {}
+    horizon = candidates[0]['horizon']
+    seen = set()
+    for filters in board_filters:
+        try:
+            seen.add(research_policy.signature(dict(horizon=horizon,stress='recent',filters=filters)))
+        except ValueError:
+            continue  # Existing board rules can use a different replay grammar.
+    result = {}
+    for item in candidates:
+        spec = item['spec']
+        signature = research_policy.signature(spec)
+        if signature in seen:
+            continue
+        fields = {field for name in spec['filters'] for field in lab.NEEDS[name]}
+        fields.update(term['field'] for term in spec['conditions'])
+        try:
+            if fields & lab.DISCLOSED:
+                observed = live.loc[live.observed.notna()]
+                dates = pd.to_datetime(observed.observed,format='%Y-%m-%d',errors='raise')
+                notice = pd.to_datetime(observed.NOTICE_DATE.astype(str).str[:10],errors='raise')
+                if (dates.gt(day).any() or notice.isna().any() or notice.gt(dates).any()):
+                    continue
+            control,matrix = lab.selection(live,spec)
+        except (KeyError,AttributeError,ValueError,TypeError):
+            continue
+        method = item['method']
+        result[method] = control[matrix.all(axis=1)]
+        result[method+'_control'] = control
+        seen.add(signature)
+    return result
+
+
 def shadow_policies(folder,day,expected):
     """Only plans completed before today's open. No same-day research hindsight."""
-    import datetime as dt
     import pandas as pd
-    if not b.DB.exists():
-        return {}
     cutoff = dt.datetime.fromisoformat(day+'T09:30:00+08:00').timestamp()
-    with b.connect() as db:
-        plans = list(db.execute("""SELECT id,token,plan FROM tasks
-            WHERE status='done' AND asof<? AND changed<? ORDER BY id DESC LIMIT 30""",(day,cutoff)))
-    if not plans:
+    horizon = {'5d10':5,'10d15':10}.get(folder.name)
+    candidates = _challengers(horizon,day,cutoff)
+    plans = []
+    if b.DB.exists():
+        with b.connect() as db:
+            plans = list(db.execute("""SELECT id,token,plan FROM tasks
+                WHERE status='done' AND asof<? AND changed<? ORDER BY id DESC LIMIT 30""",(day,cutoff)))
+    if not plans and not candidates:
         return {}
     live = pd.read_csv(folder/'decisions.csv',low_memory=False)
     live = live[live.date==day]
-    if sorted(live.code.tolist())!=expected:
+    if sorted(live.code.tolist())!=expected or live.code.duplicated().any():
         raise ValueError('Board breakout universe mismatch')
     policies = {}
+    board_filters = []
     for plan in plans:
         filters = org.choose(json.loads(plan['plan']))
         if org.fingerprint(filters)!=plan['token']:
             raise ValueError('Changed board plan')
         key = 'board_'+plan['token'][:24]
+        board_filters.append(filters)
         policies[key] = live[org.masks(live,filters)]
         policies[key+'_control'] = live
+    policies.update(_lab_arms(live,day,candidates,board_filters))
     return policies

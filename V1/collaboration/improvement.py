@@ -182,13 +182,24 @@ def decide(rounds):
     # A quota outage or runner failure is not evidence that a different team works better.
     if any(x.get('state') in ('failed','incomplete') for x in base):
         return 'reverted'
-    if sum(x['useful'] for x in base)!=1:
+    baseline = [x for x in base if x['useful']]
+    if not baseline:
         return 'reverted'
+    precision_wins = 0
     for h in ('5','10'):
         for field in ('precision','coverage'):
-            reference = [x['scores'][h][field] for x in base if x['useful']]
-            if reference and sum(x['scores'][h][field] for x in test)/2<sum(reference)/len(reference):
+            values = [x['scores'][h][field] for x in test+baseline]
+            if not all(type(v) in (int,float) and 0<=v<=1 for v in values):
                 return 'reverted'
+            reference = sum(values[2:])/len(baseline)
+            trial = sum(values[:2])/2
+            if trial<reference:
+                return 'reverted'
+            if field=='precision' and trial>reference:
+                precision_wins += 1
+    # At equal productivity both targets must improve. This changes only routing.
+    if len(baseline)==2 and precision_wins!=2:
+        return 'reverted'
     return 'retained'
 
 

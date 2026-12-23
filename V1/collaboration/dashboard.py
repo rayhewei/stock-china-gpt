@@ -73,8 +73,10 @@ def workflow_view(db):
     parts = ['<article><small>Current discussion leads</small><h2>'+leads(state['current'])+'</h2>'
              '<p>One proposal per close. Two trial discussions alternate with two control discussions. '
              'The trial must produce two distinct completed replays with at least 100 calls across 20 dates '
-             'for each target, outperform the control on completed usable replays and preserve average '
-             'precision and coverage against one usable control. Ties and missing comparisons revert. No prediction is promoted here.</p></article>']
+             'for each target. With more usable replays, it must preserve average precision and coverage '
+             'for both targets. With equal throughput, it must improve precision for both targets without '
+             'losing coverage. Missing comparisons revert. Forward results are scored separately. '
+             'No prediction is promoted here.</p></article>']
     for r in state['recent']:
         plan = r['plan']
         body = [f"<article><small>{esc(r['start'])} · {esc(r['state'].upper())}</small>",
@@ -150,6 +152,149 @@ def brain_view():
     return ''.join(parts)
 
 
+def _table(columns,rows):
+    """All table cells are plain text, including model and board output."""
+    head = ''.join('<th scope="col">'+esc(label)+'</th>' for label in columns)
+    cells = ''.join('<tr>'+''.join('<td>'+esc(str(value))+'</td>' for value in row)+'</tr>' for row in rows)
+    return '<div class="scroll"><table><thead><tr>'+head+'</tr></thead><tbody>'+cells+'</tbody></table></div>'
+
+
+def _num(value):
+    return f'{value:,.0f}' if type(value) in (int,float) else '—'
+
+
+def _label(value):
+    return str(value or '—').replace('_',' ').title()
+
+
+def _forward_view(data):
+    ledger = data.get('forward',{})
+    state = 'Current' if ledger.get('ready') and ledger.get('asof')==data.get('asof') else 'Pending update'
+    stamp = esc(str(ledger.get('asof') or '—'))
+    parts = [f'<article><small>Forward ledger · {stamp} · {state}</small><h2>Forward evidence</h2>']
+    rows = []
+    for h,target in [('5','5 sessions · >10%'),('10','10 sessions · >15%')]:
+        settled = ledger.get('settled',{}).get(h)
+        rows.append((target,_num(settled)))
+    parts.append(_table(['Target','Settled method calls'],rows))
+    parts.append('<p>Only settled calls count toward forward precision. Historical replays cannot authorize alerts.</p>')
+    def points(number):
+        return f'{100*number:+.2f}' if type(number) in (int,float) else '—'
+    candidates = []
+    for r in data.get('candidates',[]):
+        if r.get('role') in b.PRIVATE:
+            continue
+        bounds = r.get('change95')
+        ci = '—'
+        if isinstance(bounds,(list,tuple)) and len(bounds)==2 and None not in bounds:
+            ci = ' to '.join(map(points,bounds))
+        candidates.append((_label(r.get('role')),r.get('method','—'),r.get('day','—'),
+                           r.get('horizon','—'),r.get('state','—'),
+                           _num(r.get('wins'))+' / '+_num(r.get('n')),points(r.get('delta')),ci))
+    if candidates:
+        parts.append(_table(['Role','Method','Close','Sessions','State','Hits / calls','Change (pp)','95% interval (pp)'],candidates))
+        parts.append('<p>Changes are in percentage points. A dash means insufficient evidence.</p>')
+    else:
+        parts.append('<p>No attributed candidate comparisons yet.</p>')
+    return ''.join(parts)+'</article>'
+
+
+def _readiness_view(data):
+    info = data.get('readiness',{})
+    rows,notes = [],[]
+    for h in ('5','10'):
+        source = info.get('horizons',{}).get(h,{})
+        eligible = source.get('filters',{})
+        rows.append((h,_num(source.get('mature')),*(_num(eligible.get(name)) for name in
+                    ('industry','fundamental','confirmed'))))
+        unavailable = [k for k,v in source.get('reports',{}).items() if not v]
+        if unavailable:
+            notes.append(f'{h} sessions · Missing or stale reports · '+', '.join(unavailable))
+        if source.get('error'):
+            notes.append(f'{h} sessions · '+str(source['error']))
+    feeds = [_label(k)+' · '+('available' if v.get('available') else 'unavailable')
+             for k,v in info.get('feeds',{}).items()]
+    return ('<article><h2>Data readiness</h2><p>Eligible mature calls with inputs observable at the signal close.</p>'
+            +_table(['Sessions','Breakouts','Industry','Fundamentals','Confirmed'],rows)
+            +''.join('<p>'+esc(note)+'</p>' for note in notes+feeds)+'</article>')
+
+
+def _assignment_view(data):
+    tasks = data.get('assignments',{})
+    counts = tasks.get('counts',{})
+    tally = ' · '.join(_num(counts.get(k))+' '+k for k in ('open','accepted','completed','declined','overdue'))
+    parts = ['<article><h2>Assignments</h2><p>'+tally+'</p>']
+    for item in tasks.get('items',[]):
+        key = item.get('id')
+        if (type(key) is not int or key<=0 or item.get('author') in b.PRIVATE
+                or item.get('owner') in b.PRIVATE):
+            continue
+        route = esc(_label(item.get('author'))+' → '+_label(item.get('owner')))
+        state = esc(str(item.get('state','open')))+(' · Overdue' if item.get('overdue') else '')
+        due = esc(str(item.get('due') or '—'))
+        parts.append(f'<a href="/?thread={key}">#{key} · {route}</a><p>{state} · Due {due}</p>')
+        parts.append('<details><summary>Question and outcome</summary><p>'+esc(str(item.get('question','')))+
+                     '</p><p>'+esc(str(item.get('result') or 'Awaiting evidence'))+'</p></details>')
+    return ''.join(parts)+'</article>'
+
+
+def _scorecard(data):
+    teams = {}
+    for row in data.get('roster',[]):
+        teams.setdefault(row['team'],[]).append(row)
+    parts = ['<article><h2>Weekly scorecard</h2><p>Quota counts show blocked calls. Adoption counts '
+             'assignments completed by another role. Independent auditors are assessed by checks and '
+             'errors. Their votes and research notes remain private. Call counts include recorded autonomous '
+             'attempts. Timings and other calls begin when instrumentation was installed.</p>']
+    for team,rows in teams.items():
+        parts.append(f'<details><summary><b>{esc(_label(team))} · {len(rows)}</b></summary>')
+        measures = []
+        for row in rows:
+            private = row['role'] in b.PRIVATE
+            def counts(*fields):
+                return ' / '.join(_num(row.get(k)) for k in fields)
+            measures.append((_label(row['role']),counts('calls','seconds','quota'),
+                counts('completed','assigned'),counts('adopted','overdue'),
+                '—' if private else counts('closed','plans'), '—' if private else counts('measured','blocked'),
+                '—' if private else counts('novel','reproduced','retired'),
+                counts('audit_checks','audit_errors')))
+        parts.append(_table(['Role','Calls / sec / quota','Done / assigned','Adopted / overdue',
+                             'Closed / plans','Measured / blocked','New / reproduced / retired','Checks / errors'],measures))
+        parts.append('</details>')
+    gpu = data.get('gpu_job_seconds',{})
+    if gpu:
+        parts.append('<h3>GPU job time by team</h3>'+_table(['Team','Elapsed seconds'],
+                     [(_label(team),_num(seconds)) for team,seconds in gpu.items()]))
+    return ''.join(parts)+'</article>'
+
+
+def portfolio_view():
+    from organization import read
+    home = b.HOME/'state'/'supervisor'
+    data = read(home/'portfolio.json')
+    if not data:
+        return '<article>Waiting for the first supervisor portfolio report.</article>'
+    since = esc(str(data.get('since') or '—'))
+    day = esc(str(data.get('asof') or '—'))
+    updated = esc(str(data.get('time') or '—'))
+    parts = [f'<article><small>Updated {updated}</small><h2>{since} to {day}</h2>']
+    order = data.get('allocation',[])
+    if order:
+        names = [esc(_label(name)) for name in order]
+        parts.append('<details><summary>Research priority · '+', '.join(names[:3])+'</summary><p>'+
+                     ' → '.join(names)+'</p></details>')
+    latest = read(home/'dispatch'/'latest.json')
+    if latest:
+        requested = esc(_label(latest.get('requested')))
+        parts.append(f'<h3>Latest dispatch · {requested} requested</h3>')
+        parts.append('<p>Planned order · '+esc(' → '.join(latest.get('order',[])))+'</p>')
+        runs = [(r['track'],r['state'],_num(r.get('seconds'))) for r in latest.get('runs',[])]
+        if runs:
+            parts.append(_table(['Actual order','State','Seconds'],runs))
+    parts.extend(['</article>',_forward_view(data),_readiness_view(data),_assignment_view(data),_scorecard(data)])
+    return ''.join(parts)
+
+
 def render(args):
     stats = b.metrics()
     q = args.get('q','')[:120]
@@ -162,7 +307,10 @@ def render(args):
     if mode=='brains':
         title = 'Agent brains'
         body = brain_view()
-    if mode!='brains' or b.DB.exists():
+    elif mode=='portfolio':
+        title = 'Research portfolio'
+        body = portfolio_view()
+    if mode not in ('brains','portfolio') or b.DB.exists():
         with b.connect() as db:
             counts = dict(db.execute('SELECT channel,count(*) FROM posts GROUP BY channel'))
             labs = [r[0] for r in db.execute("SELECT DISTINCT channel FROM posts WHERE channel LIKE 'lab-%' ORDER BY id DESC LIMIT 8")]
@@ -173,7 +321,7 @@ def render(args):
                 title = 'Experiment queue'
                 tasks = db.execute('SELECT * FROM tasks ORDER BY id DESC LIMIT 40')
                 body = ''.join(experiment(t) for t in tasks)
-            elif mode!='brains':
+            elif mode not in ('brains','portfolio'):
                 title = 'Discussion' if tid else ('Search results' if q else channel.replace('-',' ').capitalize() or 'Research feed')
                 rows = b.thread(db,int(tid)) if tid else b.search(db,q,channel)
                 body = ''.join(message(p) for p in rows)
@@ -189,6 +337,7 @@ def render(args):
     <body><header><div><a href="/">StockChinaGPT <i>V1</i></a><span>LOCAL &nbsp; / &nbsp; RESEARCH ONLY</span></div></header>
     <main><nav><a class="major" href="/">All research <span>{stats.get('posts',0)}</span></a>
     <a class="major{' active' if mode=='brains' else ''}" href="/?view=brains">Agent brains <span>{len(b.ROLES)}</span></a>
+    <a class="major{' active' if mode=='portfolio' else ''}" href="/?view=portfolio">Research portfolio</a>
     <a class="major" href="/?view=experiments">Experiments <span>{sum(stats.get('experiments',dict()).values())}</span></a>
     <a class="major" href="/?view=workflows">Supervisor trials</a>
     <h4>Channels</h4>{nav}</nav><section>

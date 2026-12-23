@@ -29,6 +29,8 @@ class BrainTests(unittest.TestCase):
                            coverage=.4, delta95=[-.2,.3], stress=dict(n=10,wins=3))
         self.close = self.enter_patch(patch.object(brains.org,'snapshot',return_value=self.day))
         self.enter_patch(patch.object(brain_lab,'catalog',return_value={}))
+        self.enter_patch(patch.object(brains.policy,'context',return_value={}))
+        self.gate = self.enter_patch(patch.object(brains.policy,'check',return_value=dict(allowed=True)))
         self.run_lab = self.enter_patch(patch.object(brain_lab,'run',return_value=self.result))
 
     def enter_patch(self, item):
@@ -89,6 +91,20 @@ class BrainTests(unittest.TestCase):
         self.assertEqual((status['asof'],status['state']),(self.day,'complete'))
         self.run_lab.assert_called_once()
         self.assertEqual(self.api.ask.call_count,3)
+
+    def test_blocked_plan_is_registered_but_cannot_execute_or_issue_work(self):
+        self.gate.return_value = dict(allowed=False,reason='unavailable',horizon=5)
+        self.respond(self.plan,self.notes)
+        self.assertEqual(brains.turn(self.api,'director')['state'],'complete')
+        self.run_lab.assert_not_called()
+        with memory.connect(self.root) as db:
+            frozen = db.execute('SELECT identity,gate FROM registrations').fetchone()
+            job = db.execute('SELECT plan,observation,reflection FROM sessions').fetchone()
+        self.assertEqual(frozen['identity'],brains.org.fingerprint(json.loads(job['plan'])))
+        self.assertFalse(json.loads(frozen['gate'])['allowed'])
+        self.assertEqual(json.loads(job['observation'])['summary']['reason'],'unavailable')
+        self.assertEqual(json.loads(job['reflection'])['decision'],'abstain')
+        self.assertFalse((self.root/'state'/'collaboration'/'messages.db').exists())
 
     def test_private_work_cannot_enter_handoffs_or_read_shared_tests(self):
         self.respond(self.plan,dict(self.notes,recipient=None))

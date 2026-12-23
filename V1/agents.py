@@ -49,6 +49,13 @@ def assignment():
 
 
 def ask(role,task,context):
+    from dispatch import measure
+    kind = 'autonomous' if task.startswith('Autonomous research. ') else 'llm'
+    with measure(HERE,role,kind):
+        return _answer(role,task,context)
+
+
+def _answer(role,task,context):
     from collaboration.board import PRIVATE
     import brain_memory
     autonomous = task.startswith('Autonomous research. ')
@@ -319,28 +326,13 @@ def cycle():
 
 
 def research(plan):
-    import discovery, synthesis, traceback, vision, organization, promotion
+    import discovery, synthesis, dispatch, vision, organization, promotion
     api = sys.modules[__name__]
     jobs = dict(promotion=lambda: promotion.review(api,organization.snapshot(HERE/'out')),
-                departments=lambda: organization.daily(api),vision=lambda: vision.daily(api),quant=cycle,candles=candle_cycle,discovery=lambda: discovery.daily(api),
+                vision=lambda: vision.daily(api),quant=cycle,candles=candle_cycle,discovery=lambda: discovery.daily(api),
                 synthesis=lambda: synthesis.daily(api))
-    # Preserve prerequisites. On recovery move an independent pending job first.
-    if plan.get('priority')=='discovery' and (MEM/'discovery'/(TODAY+'.json')).exists():
-        jobs = {'discovery':jobs.pop('discovery'),**jobs}
-    elif plan.get('priority')=='candles' and (MEM/'candles'/(SLOT.strftime('%Y-%m-%d-%H%M')+'.json')).exists():
-        jobs = {'candles':jobs.pop('candles'),**jobs}
-    if plan.get('priority') in organization.TRACKS:
-        jobs = {'departments':jobs.pop('departments'),**jobs}
-    failures = []
-    for name,job in jobs.items():
-        try:
-            job()
-        except Exception as exc:
-            traceback.print_exc()
-            failures.append(name)
-            if 'usage limit' in str(exc):
-                print('Quota exhausted. Saved work will resume on retry.',flush=True)
-                break
+    jobs.update({k:lambda k=k:organization.daily(api,only=k) for k in organization.TRACKS})
+    failures = dispatch.run(api,plan,jobs)
     # A board fault cannot stop the independent research, validation or alert paths.
     try:
         from collaboration import discussion
@@ -354,7 +346,16 @@ def research(plan):
         raise RuntimeError('Incomplete tracks: '+','.join(failures))
 
 
-if __name__=='__main__':
+def model_job(script, team):
+    import dispatch
+    try:
+        with dispatch.measure(HERE,team,'gpu_job'):
+            subprocess.run([sys.executable,str(HERE/script)],cwd=ROOT,check=True)
+    except (OSError,subprocess.SubprocessError) as exc:
+        print('GPU research unavailable',script,type(exc).__name__,flush=True)
+
+
+def main():
     plan = assignment()
     os.environ['V1_WORKERS'] = str(plan.get('workers',4))
     if '--refresh' in sys.argv:
@@ -369,18 +370,29 @@ if __name__=='__main__':
         subprocess.run([sys.executable,str(HERE/'run.py'),'check','--ten'],check=True,cwd=ROOT)
         if subprocess.run([sys.executable,str(HERE/'context_study.py')],cwd=ROOT).returncode:
             print('Context study unavailable',flush=True)
+        if subprocess.run([sys.executable,str(HERE/'forward.py'),'--early'],cwd=ROOT).returncode:
+            print('Early forward capture unavailable, retrying after models',flush=True)
         # Experimental model errors must not suppress the independent research tracks.
         status = subprocess.run([sys.executable,str(HERE/'gpt_eval.py')],cwd=ROOT)
         if status.returncode:
             print('Generative research unavailable',flush=True)
         if (HERE/'state'/'financial_transformer'/'current.txt').exists():
-            gpu_status = subprocess.run([sys.executable,str(HERE/'gpu_transformer.py')],cwd=ROOT)
-            if gpu_status.returncode:
-                print('GPU research unavailable',flush=True)
-        if (HERE/'state'/'architecture_study'/'10d15').exists():
-            if subprocess.run([sys.executable,str(HERE/'gpu_ten.py')],cwd=ROOT).returncode:
-                print('Ten-session GPU research unavailable',flush=True)
+            model_job('gpu_transformer.py','five')
         subprocess.run([sys.executable,str(HERE/'forward.py')],cwd=ROOT,check=True)
-        if subprocess.run([sys.executable,str(HERE/'neural_audit.py')],cwd=ROOT).returncode:
-            print('Neural pair audit unavailable',flush=True)
-    research(plan)
+    try:
+        research(plan)
+    finally:
+        if '--refresh' in sys.argv:
+            if (HERE/'state'/'architecture_study'/'10d15').exists():
+                model_job('gpu_ten.py','ten')
+            if subprocess.run([sys.executable,str(HERE/'neural_audit.py')],cwd=ROOT).returncode:
+                print('Neural pair audit unavailable',flush=True)
+
+
+if __name__=='__main__':
+    import dispatch
+    with dispatch.worker(HERE) as acquired:
+        if acquired:
+            main()
+        else:
+            print('Existing V1 worker still active. Deferring this run.',flush=True)

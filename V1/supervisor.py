@@ -126,6 +126,13 @@ def validate(role,obj):
     if role=='organization_architect' and obj['director']==obj['gap_analyst']:
         raise ValueError('duplicate specialties')
     valid = {k:obj[k] for k in ['brief',*fields]}
+    if role=='chief_supervisor' and 'leads' in obj:
+        from collaboration.improvement import ELIGIBLE
+        leads = obj['leads']
+        if (isinstance(leads,list) and 1<=len(leads)<=2
+                and all(isinstance(k,str) and k in ELIGIBLE for k in leads)
+                and len(set(leads))==len(leads)):
+            valid['leads'] = leads
     if role in ('organization_architect','chief_supervisor') and obj.get('engineering'):
         request = obj['engineering']
         if isinstance(request,str) and 8<=len(request.strip())<=500:
@@ -138,12 +145,14 @@ def validate(role,obj):
 
 
 def periods(now,failed):
+    from portfolio import DUTIES
     day = now.date().isoformat()
     hour = now.strftime('%Y-%m-%d-%H')
+    roster = '-'+organization.fingerprint([organization.TEAMS,DUTIES])[:10]
     return dict(performance_auditor=day+('-close' if now.hour>=16 else ''),
-                organization_architect=now.strftime('%Y-%m-%G-W%V'),
-                resource_manager=day,operations_manager=hour if failed else day,
-                chief_supervisor=hour)
+                organization_architect=now.strftime('%G-W%V')+roster,
+                resource_manager=day,operations_manager=(hour if failed else day)+roster,
+                chief_supervisor=hour+roster)
 
 
 def structure(folder,period,answers):
@@ -215,6 +224,16 @@ def manage(now,status):
     if neural and neural['asof']==evidence['close'].get('asof'):
         evidence['exploratory_pair_support'] = neural
     evidence['organization'] = organization.TEAMS
+    evidence['last_dispatch'] = read(HOME/'dispatch'/'latest.json')
+    if evidence['close'].get('asof'):
+        try:
+            import portfolio
+            report = portfolio.build(api.HERE,now)
+            evidence['portfolio'] = portfolio.brief(report)
+            status['portfolio'] = dict(asof=report['asof'],next_roles=report['allocation'][:5],
+                forward_ready=report['forward']['ready'],assignments=report['assignments']['counts'])
+        except Exception as exc:
+            status['portfolio_error'] = type(exc).__name__+': '+str(exc)[-160:]
     evidence['workflow_review'] = read(HOME/'workflows.json')
     evidence['collaboration'] = board_status()
     if evidence['close'].get('asof'):
@@ -227,7 +246,9 @@ def manage(now,status):
     evidence['earlier_assignments'] = [read(p) for p in history[-4:]]
     evidence['definitions'] = ('wins use next-open entry and strict gains above 10% on sessions 2-5 or separately above 15% on 2-10. price_hits is a separate '
         'diagnostic using signal close and sessions 1-5. Neither count bounds the other.')
-    evidence['monthly_review'] = not any(folder.glob(now.strftime('%Y-%m')+'-*-organization_architect.json'))
+    evidence['monthly_review'] = not any(
+        read(path).get('time','')[:7]==now.strftime('%Y-%m')
+        for path in folder.glob('*-organization_architect.json'))
     errors = {}
     cooldown = HOME/'quota.json'
     retry = read(cooldown).get('retry_after',0)
@@ -239,6 +260,7 @@ def manage(now,status):
         api.save(cooldown,dict(retry_after=0))
     schedule = periods(now,bool(status['pending']))
     chief = read(folder/(schedule['chief_supervisor']+'-chief_supervisor.json'))
+    issued = {}
     for role,period in schedule.items():
         path = folder/(period+'-'+role+'.json')
         row = read(path)
@@ -251,12 +273,20 @@ def manage(now,status):
             api.save(path,row)
             try:
                 task = TASKS[role]+'. Return only JSON with "brief" (under 65 words) and requested fields.'
+                task += (' Check the current roster and dated portfolio. Never propose an existing role as new. '
+                         'Zero eligible observations require data readiness work before testing. '
+                         'Do not infer accuracy from throughput or from an absence of settled forecasts.')
                 if role in ('organization_architect','chief_supervisor'):
                     task += (' Proactively identify missing collaboration infrastructure beyond existing routing. '
                              'If needed include engineering as a concise implementation request with an acceptance test. '
                              'Avoid repeating the existing backlog.')
                 if role=='chief_supervisor':
-                    task += (' When one department lacks useful evidence from another, optionally include '
+                    from collaboration.improvement import ELIGIBLE
+                    task += (' Select up to two priority researchers for idle turns in optional leads, '
+                             'using names from '+str(sorted(ELIGIBLE))+
+                             '. Prefer demonstrated forward improvement with adequate counts and uncertainty, '
+                             'then genuinely new information. Give a falsifier. '
+                             'When one department lacks useful evidence from another, optionally include '
                              'relay with source, recipient and why. Use distinct research departments, '
                              'never auditors, management or web roles. Relays last seven days.')
                 row['result'] = validate(role,json.loads(api.ask(role,task,json.dumps(evidence))))
@@ -270,15 +300,16 @@ def manage(now,status):
             api.save(path,row)
         if 'result' in row:
             evidence['management'][role] = row['result']
+            issued[role] = row.get('time')
         else:
             errors[role] = row.get('error','interrupted')
     answers = evidence['management']
     structure(HOME,periods(now,False)['organization_architect'],answers)
-    plan = dict(time=now.isoformat(),model=api.MODEL,accepted={})
+    plan = dict(time=now.isoformat(),model=api.MODEL,accepted={},issued=issued)
     for role in TASKS:
         reply = answers.get(role,{})
         if reply:
-            plan['accepted'][role] = now.timestamp()
+            plan['accepted'][role] = dt.datetime.fromisoformat(issued[role]).timestamp() if issued.get(role) else now.timestamp()
         plan[role] = reply.get('brief','')
         plan.update({k:v for k,v in reply.items() if k!='brief'})
     previous = api.assignment()
@@ -323,6 +354,8 @@ def main():
     parser.add_argument('--manage',action='store_true')
     args = parser.parse_args()
     HOME.mkdir(parents=True,exist_ok=True)
+    import dispatch
+    args.running = args.running or dispatch.busy(api.HERE)
     now = dt.datetime.now(api.SHANGHAI)
     checks = inspect(api.SLOT,api.MEM)
     pending = [k for k,v in checks.items() if v['missing']]
@@ -358,7 +391,7 @@ def main():
     status['diagnostics'] = diagnostics(api.SLOT,api.MEM)
     management = read(HOME/'management.json')
     status['management_errors'] = management.get('errors',{})
-    for key in ('workflow_error','collaboration_error'):
+    for key in ('workflow_error','collaboration_error','portfolio_error'):
         if key in management:
             status['management_errors'][key] = management[key]
     if not management or now-dt.datetime.fromisoformat(management['time'])>dt.timedelta(hours=1):

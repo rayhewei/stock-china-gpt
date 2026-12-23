@@ -1,8 +1,10 @@
 """Prospective local shadow ledger. Never publishes or approves a signal."""
+import argparse
 from datetime import datetime,timedelta,timezone
 import json
 import os
-from pathlib import Path
+import re
+import sqlite3
 from uuid import uuid4
 import pandas as pd
 from market_data import HERE,load_market
@@ -13,6 +15,8 @@ ZONE = timezone(timedelta(hours=8))
 STORE = HERE/'state'/'forward'
 OUT = HERE/'out'
 POLICIES = ('expansion','peer_strength','relative_strength','selective','industry','fundamental','confirmed')
+NEURAL = ('generative','financial_transformer')
+SOURCES = {5:('context','collaboration',*NEURAL),10:('context','collaboration','ten')}
 
 
 def read(path):
@@ -44,44 +48,61 @@ def volume_rebound(frame):
                 and (v<v.shift().rolling(20).mean()).iloc[-4:-1].all())
 
 
-def capture(frames,day,horizon):
+def capture(frames,day,horizon,*,source=None,breakout=None):
+    """Build a single source or a combined in-memory view for older callers."""
+    if source is None:
+        data = capture(frames,day,horizon,source='base')
+        for group in SOURCES[horizon]:
+            extra = capture(frames,day,horizon,source=group,breakout=data['policies']['breakout'])
+            if extra is None:
+                data['missing'].append(group)
+            else:
+                data['policies'].update(extra['policies'])
+                data['missing'].extend(extra['missing'])
+        return data
     name = '5d10' if horizon==5 else '10d15'
     base = OUT if horizon==5 else OUT/name
     meta = read(base/'summary.json')
-    if (meta['asof'],meta['horizon'])!=(day,horizon) or meta['coverage']<.95*len(frames):
+    if ((meta['asof'],meta['horizon'])!=(day,horizon) or not frames
+            or meta.get('threshold_pct',horizon+5)!=horizon+5
+            or meta.get('total',len(frames))!=len(frames)
+            or not .95*len(frames)<=meta['coverage']<=len(frames)):
         raise ValueError('Wrong or incomplete close')
     policies,missing = {},[]
     def add(method,rows):
-        if not rows.date.eq(day).all() or not set(rows.code)<=frames.keys() or rows.code.duplicated().any():
+        if (method in policies or not rows.date.eq(day).all()
+                or not set(rows.code)<=frames.keys() or rows.code.duplicated().any()):
             raise ValueError('Invalid forward input '+method)
         policies[method] = sorted(rows.code.tolist())
-    signals = pd.read_csv(base/'latest.csv')
-    from promotion import capture as capture_shadow
-    capture_shadow(base,day,horizon,signals,add)
-    for method in BASE_NAMES:
-        add(method,signals[signals.method==method])
+    if source=='base':
+        signals = pd.read_csv(base/'latest.csv')
+        from promotion import capture as capture_shadow
+        capture_shadow(base,day,horizon,signals,add)
+        for method in BASE_NAMES:
+            add(method,signals[signals.method==method])
+        return dict(policies=policies,missing=missing,universe=len(frames),coverage=meta['coverage'])
+    if source not in SOURCES[horizon]:
+        raise ValueError('Unknown capture source')
     context = OUT/'context'
-    if (context/'summary.json').exists() and read(context/'summary.json')['asof']==day:
+    if source not in NEURAL:
+        info = read(context/'summary.json') if (context/'summary.json').exists() else {}
+        if info.get('asof')!=day:
+            return None
+    if source=='context':
         rows = pd.read_csv(context/name/'latest_research.csv')
-        if sorted(rows.code.tolist())!=policies['breakout']:
+        if not rows.date.eq(day).all() or sorted(rows.code.tolist())!=breakout:
             raise ValueError('Breakout set changed')
         for policy in POLICIES:
-            if policy in ('industry','fundamental','confirmed') and not read(context/'summary.json')['sector_coverage']:
+            if policy in ('industry','fundamental','confirmed') and not info['sector_coverage']:
                 missing.append(policy)
                 continue
             add(policy,rows[rows[policy].eq(True)])
-    else:
-        missing.append('context')
-    if 'context' not in missing:
-        try:
-            from collaboration.experiments import shadow_policies
-            for method,subset in shadow_policies(context/name,day,policies['breakout']).items():
-                add(method,subset)
-        except Exception as exc:
-            missing.append('collaboration')
-            print('Board shadow unavailable',type(exc).__name__,flush=True)
+    elif source=='collaboration':
+        from collaboration.experiments import shadow_policies
+        for method,subset in shadow_policies(context/name,day,breakout).items():
+            add(method,subset)
     # A new plan can enter shadow monitoring only after its design close.
-    if horizon==10 and 'context' not in missing:
+    elif source=='ten':
         import organization
         directory = HERE/'memory'/'ten'
         plans = set()
@@ -95,44 +116,119 @@ def capture(frames,day,horizon):
         if plans:
             decisions = pd.read_csv(context/name/'decisions.csv',low_memory=False)
             live = decisions[decisions.date==day]
-            if sorted(live.code.tolist())!=policies['breakout']:
+            if sorted(live.code.tolist())!=breakout:
                 raise ValueError('Inconsistent ten-session breakout set')
             for filters in sorted(plans):
                 add('ten_'+'_'.join(filters),live[organization.masks(live,filters)])
-    if horizon==5:
-        for category in ('generative','financial_transformer'):
-            folder = OUT/category
-            if not (folder/'summary.json').exists() or read(folder/'summary.json')['asof']!=day:
-                missing.append(category)
-                continue
-            label = 'legacy24' if category=='generative' else 'gpu_'+read(folder/'hardware.json')['checkpoint']
-            scores = pd.read_csv(folder/'latest_research.csv')
-            picks = scores[(scores.method=='pretrained') & scores.new_signal.eq(True)]
-            add(label,picks)
-            if label=='legacy24':
-                policies['legacy24_volume'] = [c for c in policies[label] if volume_rebound(frames[c])]
-    return dict(policies=policies,missing=missing,universe=len(frames),coverage=meta['coverage'])
+    else:
+        folder = OUT/source
+        info = read(folder/'summary.json') if (folder/'summary.json').exists() else {}
+        if info.get('asof')!=day:
+            return None
+        if info.get('stocks',len(frames))!=len(frames):
+            raise ValueError('Neural universe changed')
+        label = 'legacy24'
+        if source=='financial_transformer':
+            hardware = read(folder/'hardware.json')
+            if hardware.get('asof')!=day or not re.fullmatch(r'[a-zA-Z0-9_-]+',hardware['checkpoint']):
+                raise ValueError('Inconsistent GPU checkpoint')
+            label = 'gpu_'+hardware['checkpoint']
+        scores = pd.read_csv(folder/'latest_research.csv')
+        if (not scores.date.eq(day).all() or scores.duplicated(['method','code']).any()
+                or not set(scores.code)<=frames.keys()):
+            raise ValueError('Invalid neural scores')
+        picks = scores[(scores.method=='pretrained') & scores.new_signal.eq(True)]
+        if info.get('pretrained',{}).get('new_signals',len(picks))!=len(picks):
+            raise ValueError('Incomplete neural scores')
+        add(label,picks)
+        if source=='generative':
+            policies['legacy24_volume'] = [c for c in policies[label]
+                                           if volume_rebound(frames[c].loc[frames[c].date<=day])]
+    return dict(policies=policies,missing=missing)
 
 
-def record(store,now,days,frames,horizon):
+def _created(snap,day,horizon):
+    when = datetime.fromisoformat(snap['created'])
+    if when.tzinfo is None:
+        raise ValueError('Missing forward timezone')
+    when = when.astimezone(ZONE)
+    if (snap['day']!=day or snap['horizon']!=horizon or day!=when.date().isoformat()
+            or (when.hour,when.minute)<(15,15)):
+        raise ValueError('Invalid forward timestamp')
+    return when
+
+
+def _part(path,source):
+    return path.parent/'sources'/path.stem/(source+'.json')
+
+
+def snapshot(path,horizon):
+    """Join only same-close, disjoint, immutable receipts. Legacy files stand alone."""
+    snap = read(path)
+    when = _created(snap,path.stem,horizon)
+    if snap.get('format')!='sources-v1':
+        return snap
+    for source in SOURCES[horizon]:
+        part = _part(path,source)
+        if part.exists():
+            extra = read(part)
+            if (_created(extra,path.stem,horizon)<when or extra['source']!=source
+                    or extra['base_created']!=snap['created']
+                    or extra['policies'].keys() & snap['policies'].keys()):
+                raise ValueError('Mismatched or duplicate forward receipt')
+            snap['policies'].update(extra['policies'])
+    return snap
+
+
+def record(store,now,days,frames,horizon,*,early=False):
+    if now.tzinfo is None:
+        raise ValueError('Missing capture timezone')
+    now = now.astimezone(ZONE)
     day = days[-1]
     if now.date().isoformat()!=day or (now.hour,now.minute)<(15,15):
-        return
+        return dict(state='outside_capture_window')
     path = store/str(horizon)/(day+'.json')
     if not path.exists():
-        data = capture(frames,day,horizon)
-        freeze(path,dict(day=day,horizon=horizon,created=now.isoformat(),**data))
+        data = capture(frames,day,horizon,source='base')
+        freeze(path,dict(day=day,horizon=horizon,created=now.isoformat(),format='sources-v1',**data))
+    base = read(path)
+    if _created(base,day,horizon)>now:
+        raise ValueError('Forward observation is in the future')
+    if base.get('format')!='sources-v1' or 'breakout' not in base['policies']:
+        return dict(state='frozen',base=base['created'])
+    if base['universe']!=len(frames):
+        raise ValueError('Forward universe changed')
+    status = dict(base=base['created'])
+    for source in SOURCES[horizon]:
+        part = _part(path,source)
+        if not part.exists():
+            if early and source in NEURAL:
+                status[source] = 'deferred'
+                continue
+            try:
+                data = capture(frames,day,horizon,source=source,breakout=base['policies']['breakout'])
+                if data is None:
+                    status[source] = 'unavailable'
+                    continue
+            except (OSError,KeyError,TypeError,ValueError,AttributeError,RuntimeError,sqlite3.Error) as exc:
+                # A bad optional feed must never erase or delay other forecasts.
+                status[source] = 'invalid: '+type(exc).__name__
+                print('Forward source unavailable',source,status[source],flush=True)
+                continue
+            freeze(part,dict(day=day,horizon=horizon,created=now.isoformat(),source=source,
+                             base_created=base['created'],**data))
+        receipt = read(part)
+        status[source] = receipt['created']
+        if receipt['missing']:
+            status['missing_'+source] = receipt['missing']
+    return status
 
 
 def settle(store,days,frames,horizon):
     events,counts,last = [],{},{}
     for path in sorted((store/str(horizon)).glob('????-??-??.json')):
-        snap = read(path)
+        snap = snapshot(path,horizon)
         day = snap['day']
-        when = datetime.fromisoformat(snap['created']).astimezone(ZONE)
-        if (day!=path.stem or snap['horizon']!=horizon or day!=when.date().isoformat()
-                or (when.hour,when.minute)<(15,15)):
-            raise ValueError('Invalid forward timestamp')
         i = days.get_loc(day)
         for method,codes in snap['policies'].items():
             count = counts.setdefault(method,dict(closes=0,issued=0,overlaps=0))
@@ -168,15 +264,16 @@ def settle(store,days,frames,horizon):
     return table,done
 
 
-def main():
+def main(*,early=False):
     frames,days = load_market()
     if sum(d.date.iloc[-1]==days[-1] for d in frames.values())<.95*len(frames):
         raise RuntimeError('Insufficient market coverage to settle')
     dest = OUT/'forward'
     dest.mkdir(parents=True,exist_ok=True)
-    report = dict(asof=days[-1],research_only=True)
+    report = dict(asof=days[-1],research_only=True,capture={})
     for h in (5,10):
-        record(STORE,datetime.now(ZONE),days,frames,h)
+        report['capture'][str(h)] = record(STORE,datetime.now(ZONE),days,frames,h,early=early)
+    for h in (5,10):
         if not (STORE/str(h)).exists():
             continue
         table,done = settle(STORE,days,frames,h)
@@ -186,10 +283,12 @@ def main():
         from collaboration.prospective import comparisons
         report.setdefault('board',{})[str(h)] = comparisons(done)
         print(h,'sessions',table.issued.sum(),'issued',len(done),'matured')
-    tmp = dest/'summary.tmp'
+    tmp = dest/('summary.'+uuid4().hex+'.tmp')
     tmp.write_text(json.dumps(report,indent=2))
     tmp.replace(dest/'summary.json')
 
 
 if __name__=='__main__':
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--early',action='store_true',help='Freeze available research before neural inference')
+    main(early=parser.parse_args().early)
