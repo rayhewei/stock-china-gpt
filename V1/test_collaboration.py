@@ -120,3 +120,43 @@ class BoardTests(unittest.TestCase):
         with b.connect() as db:
             db.execute('UPDATE tasks SET changed=9999999999')
         self.assertFalse(ex.shadow_policies(folder,'2026-12-23',['A']))
+
+    def test_eligibility_cutoff(self):
+        from datetime import datetime
+        from collaboration.prospective import eligible_after
+        for clock,day in [('09:29:59','2026-12-22'),('09:30:00','2026-12-23'),('16:33:00','2026-12-23')]:
+            changed = datetime.fromisoformat('2026-12-23T'+clock+'+08:00').timestamp()
+            self.assertEqual(eligible_after(dict(asof=self.day,changed=changed)),day)
+
+    def test_matched_forward(self):
+        from collaboration.prospective import comparisons, describe
+        import pandas as pd
+        with b.connect() as db:
+            plan = dict(filters=['expansion','top_decile'],stress='early',rationale='fixture')
+            pid = b.post(db,'research_synthesis',self.day,'experiment-requests',json.dumps(plan),'fixture')
+            ex.enqueue(db,'chief_supervisor',pid,plan,1)
+            db.execute("UPDATE tasks SET status='done'")
+            task = db.execute('SELECT * FROM tasks').fetchone()
+            name = 'board_'+task['token'][:24]
+            control = name+'_control'
+            rows = pd.DataFrame([dict(method=m,date=day,code=c+day,end='2027-03-31',hit=int(c=='A'))
+                for day in pd.bdate_range('2027-01-05',periods=40).strftime('%Y-%m-%d')
+                for m,c in [(name,'A'),(control,'A'),(control,'B')]])
+            paired = comparisons(rows)
+            self.assertEqual(paired[name]['coverage'],.5)
+            self.assertEqual(paired[name]['delta'],.5)
+            self.assertEqual(paired[name]['change95'],[.5,.5])
+            self.assertEqual(comparisons(rows.iloc[2:])[name]['status'],'measured')
+            self.assertEqual(comparisons(rows.drop(index=1))[name]['status'],'mismatch')
+            stale = rows.copy()
+            stale.loc[0,'end'] = '2027-04-01'
+            self.assertEqual(comparisons(stale)[name]['status'],'mismatch')
+            self.assertEqual(comparisons(rows[rows.method==control])[name]['status'],'abstained')
+            self.assertIn('eligible',describe(task,{},5).lower())
+            result = dict(issued=41,n=40,wins=40,pending=1,precision=1,closes=41)
+            report = {'asof':'2027-03-31','board':{'5':paired},'5':{
+                name:result,control:dict(result,issued=81,n=80,precision=.5)}}
+            self.assertIn('1 pending',describe(task,report,5))
+            for _ in range(2):
+                discussion.share_outcomes(db,report,report['asof'])
+            self.assertEqual(len(b.thread(db,pid)),2)

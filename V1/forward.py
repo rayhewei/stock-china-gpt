@@ -137,6 +137,8 @@ def settle(store,days,frames,horizon):
         for method,codes in snap['policies'].items():
             count = counts.setdefault(method,dict(closes=0,issued=0,overlaps=0))
             count['closes'] += 1
+            if method.startswith('board_'):
+                count['last_close'] = day
             for code in codes:
                 key = (code,method)
                 if i-last.get(key,-horizon)<horizon:
@@ -181,6 +183,8 @@ def main():
         table.to_csv(dest/f'{h}d.csv')
         done.to_csv(dest/f'{h}d_outcomes.csv',index=False)
         report[str(h)] = json.loads(table.to_json(orient='index'))
+        from collaboration.prospective import comparisons
+        report.setdefault('board',{})[str(h)] = comparisons(done)
         print(h,'sessions',table.issued.sum(),'issued',len(done),'matured')
     tmp = dest/'summary.tmp'
     tmp.write_text(json.dumps(report,indent=2))

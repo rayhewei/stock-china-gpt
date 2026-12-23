@@ -22,7 +22,7 @@ def experiment(t):
     if t['status']=='done':
         from organization import read
         forward = read(b.HOME/'out'/'forward'/'summary.json')
-        key = 'board_'+t['token'][:24]
+        from .prospective import describe
         for h,r in data.items():
             title = '5 sessions · above 10%' if h=='5' else '10 sessions · above 15%'
             header += f'<h3>{title}</h3><div class="scroll"><table><tr><th>Policy</th><th>Hits / calls</th><th>Precision</th><th>Coverage</th><th>Stress</th></tr>'
@@ -40,13 +40,7 @@ def experiment(t):
                 bounds = arm.get('change95',[None,None])
                 if None not in bounds:
                     header += f"<p>vs {esc(key_name.replace('_',' '))} · {bounds[0]*100:+.2f} to {bounds[1]*100:+.2f} percentage points</p>"
-            ledger = forward.get(h,{})
-            def score(name):
-                row = ledger.get(name,{})
-                if not row.get('n'):
-                    return f"no settled calls ({int(row.get('pending',0))} pending)"
-                return f"{int(row['wins'])}/{int(row['n'])} settled ({pct(row['precision'])})"
-            header += f'<p>Forward · Combined {score(key)} · Breakout {score(key+"_control")}</p>'
+            header += '<p><strong>Forward</strong> · '+esc(describe(t,forward,h))+'</p>'
         header += '<p>Exploratory replay · Stress window '+esc(plan['stress'])+' · No promotion</p>'
     elif 'error' in data:
         header += '<p>'+esc(data['error'])+'</p>'

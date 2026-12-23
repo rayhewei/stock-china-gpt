@@ -42,9 +42,30 @@ def checkpoint(db,root,path,track,day):
         b.post(db,'meta_learning',close,'research-findings',f"{track} decision — {rec['decision']}.",ref,parent)
 
 
+def share_outcomes(db,report,day):
+    """Reply to the originating request once per new set of settled calls."""
+    from .prospective import describe
+    if not report.get('asof') or report['asof']>day:
+        return
+    for task in db.execute("SELECT * FROM tasks WHERE status='done'").fetchall():
+        key = 'board_'+task['token'][:24]
+        for h in ('5','10'):
+            pair = report.get('board',{}).get(h,{}).get(key,{})
+            if pair.get('status') not in ('measured','abstained'):
+                continue
+            ledger = report[h]
+            signature = [ledger[name].get(k) for name in (key,key+'_control') for k in ('wins','n')]
+            token = 'settled/'+h+'/'+key+'/'+org.fingerprint(signature)
+            if db.execute('INSERT OR IGNORE INTO steps VALUES(?,?)',(token,report['asof'])).rowcount:
+                b.post(db,'meta_learning',report['asof'],'knowledge-base',
+                       h+' sessions · '+describe(task,report,h)+' · Forward research only.',
+                       'out/forward/'+h+'d_outcomes.csv#'+key,task['request'])
+
+
 def sync(api,day):
     import supervisor
     with b.connect() as db:
+        share_outcomes(db,org.read(api.HERE/'out'/'forward'/'summary.json'),day)
         for track,path in supervisor.paths(api.SLOT,api.MEM).items():
             for p in sorted(path.parent.glob('????-??-??*.json'))[-8:]:
                 if p.parent==api.MEM and len(p.stem)!=15:
