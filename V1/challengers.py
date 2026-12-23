@@ -40,7 +40,8 @@ def reproduce(root,day,role,plan,observation,notes):
     keys = ('full','control','stress','stress_control','coverage','delta95','ablations','misses')
     if (previous.get('action')==spec and previous.get('asof')==day and
             all(previous.get(k)==measured[k] for k in keys) and
-            all(previous[k]==measured[k] for k in ('stress_ablations','stress_retention_vs_ablation') if k in previous)):
+            all(previous[k]==measured[k] for k in ('stress_ablations','stress_retention_vs_ablation',
+                                                   'ticker_support') if k in previous)):
         test = policy.challenge(measured)
         eligible = (role not in EXCLUDED and notes['decision']=='replicate'
             and test['status']=='replicate_only' and measured['full']['n']>=100

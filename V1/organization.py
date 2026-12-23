@@ -92,6 +92,21 @@ def feed(path,day):
                 negative=int((value<0).sum()),records=len(rows))
 
 
+def ticker_evidence(root,day,horizon):
+    """Expose only the requested close and target. Never substitute pooled precision."""
+    dest = root if horizon==5 else root/'10d15'
+    meta = read(dest/'summary.json')
+    if (not day or meta.get('asof')!=day or meta.get('horizon')!=horizon
+            or 'historical_examples' not in meta or not meta.get('total')
+            or meta.get('coverage',0)<.95*meta['total']):
+        return {}
+    data = {k:meta[k] for k in ('asof','horizon','alerts','alert_pairs','corroborated','historical_examples')}
+    fwd = read(root/'forward'/'summary.json')
+    if fwd.get('asof')==day:
+        data['prospective'] = fwd.get('tickers',{}).get(str(horizon),{})
+    return data
+
+
 def evidence(api,day):
     root = api.HERE/'out'
     ctx = read(root/'context'/'summary.json')
@@ -100,7 +115,8 @@ def evidence(api,day):
                   feeds={k:feed(api.ROOT/'StockData'/'alternative'/(k+'.csv'),day)
                          for k in ('capital_flow','news_events')})
     for h,label,dest in [(5,'5d10',root),(10,'10d15',root/'10d15')]:
-        result[str(h)] = dict(failures=(dest/'failures.csv').read_text()[:1400],
+        result[str(h)] = dict(tickers=ticker_evidence(root,day,h),
+            failures=(dest/'failures.csv').read_text()[:1400],
             regimes=(root/'context'/label/'regimes.csv').read_text(),policies=ctx[label],
             methods=(dest/'rolling_methods.csv').read_text()[:1400])
     fwd = read(root/'forward'/'summary.json')

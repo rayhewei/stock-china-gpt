@@ -1,5 +1,7 @@
 # StockChinaGPT V1
 
+长期目标见 [AGENTS.md](../AGENTS.md)。对每只股票分别寻找至少一种命中率严格超过 90% 的方法。同一方法可用于多只股票，个股也可采用不同方法。其他股票的表现不能决定这只股票是否入选。历史筛选结果和未见数据上的前瞻验证分开报告。
+
 研究范围由仓库根目录 StockTicker.txt 指定。共享数据位于 StockData/交易所代码.csv，按日期升序写入新浪财经未复权日线，价格单位元，成交量单位股。收盘后北京时间 15:15 才纳入当日数据。GitHub 使用独立缓存，本机文件不会随云端作业同步。V2 可直接读取同一目录。
 
 ## 复现
@@ -22,8 +24,8 @@ check 只在本机生成报告。nightly 还会修改模型登记文件 registry
 - 预测的是窗口内突破门槛，未预测具体成交时刻或精确最高价。触价不保证成交，未扣税费、滑点，未复权会受除权除息影响。固定股票池有幸存者偏差，不同信号可能同日相关。Wilson 下限仅用于筛选，不构成收益承诺。
 - 2026_methods、2026_pairs 分别汇总策略及个股策略。2026_over90 与 2026_price_over90 分别列出两种口径事后超过 90% 的组合。walk_summary 只用当时已经到期的结果选出高命中组合，再检查下一次。signals 记录入场价、首次达标日、窗口末日和失败原因。latest 含未通过筛选的研究信号，alerts 才是提醒。rolling 使用最近 365 个自然日内发出的已到期信号。
 - 工作日北京时间 15:38 更新评估。五日和十日目标分别统计同一股票、同一方法近 365 个自然日内发出的已到期预测。个股须满足任一条件，即至少 10 次且交易口径命中率严格超过 90%，或至少 3 次且全部命中。只看最近三次连胜不够。Slack 逐条显示 Historical wins（命中次数/已完成次数及百分比），3 至 9 次全中的记录标为“小样本”。
-- 两种条件均要求行情日期为当天、全池至少 95% 代码更新、策略已启用且覆盖至少 30 个信号日期、策略整体命中率的 95% Wilson 下限严格超过 90%。通过仓库密钥 SLACK 对应的 Slack API 令牌和 SLACK_TEAM、SLACK_CHANNEL 指定的工作区及收件人或 Incoming Webhook 提醒。重复手动运行 daily 可能重复发送。check 不发送。
-- 每晚 22:18 以日期为种子生成随机交互特征逻辑回归并回测。每周首轮用历史 Wilson 下限选出上周最佳候选，先观察入围后的新数据。至少 20 个信号日且候选有 100 个到期样本，优于同期基础方法和已推广模型才推广。每月首轮按近 90 天淘汰不再领先的挑战者，暂停近期样本至少 100 且命中率低于自身全期 90% 的基础模型，恢复后可重新启用。基础模型保留用于对照。状态写回主分支，GitHub 的随机模型流程可独立运行，另有本地 GPT-6.3 研究任务。
+- 两种条件均要求行情日期为当天、全池至少 95% 代码更新、策略已启用。仅需一种方法符合条件。多种方法同时符合时，Slack 将同一目标下的同一股票合并展示，各方法的命中记录单列。通过仓库密钥 SLACK 对应的 Slack API 令牌和 SLACK_TEAM、SLACK_CHANNEL 指定的工作区及收件人或 Incoming Webhook 提醒。重复手动运行 daily 可能重复发送。check 不发送。
+- 每晚 22:18 以日期为种子生成随机交互特征逻辑回归并回测。每周优先研究合格个股中 Wilson 下限最高的候选。新实验代码仍需独立审查方可发布。每月按股票和方法分别报告近 90 天的表现，不因全市场表现停用方法。个股每天按滚动窗口重新筛选。
 
 ## Forty-role research organization
 
@@ -109,7 +111,7 @@ New alternative, failure, ten-session and validation work resumes per market clo
 
 The optional StockData/alternative/capital_flow.csv and news_events.csv files contain code, published_at, observed_at and numeric value. Both timestamps must include a timezone. Only the preceding seven days of records published and observed by 15:00 Shanghai time are summarized. Missing feeds are reported as unavailable. No institutional flow or news is inferred from price bars. The existing industry and financial snapshots retain their own point-in-time limits.
 
-A daily validation review provides research feedback only. For registry promotion, forward.py separately freezes exact challenger identifiers by horizon, method, implementation, source and shadow start. Local review requires at least 100 settled calls across at least 30 signal dates and a Wilson 95% lower bound above 90%. Five independent sessions see the same evidence without each other's votes. Only compact counts, identifiers, dates and boolean verdicts are shared through promotion_reviews.json. The weekly GitHub gate rejects missing, mismatched, vetoed, future or older-than-14-day approvals. Existing comparative, monthly retirement and Slack checks still apply. Quota failures leave checkpoints pending. Rerun agents.py without --refresh to resume a slot using the current reports.
+A daily validation review provides research feedback only. For registry promotion, forward.py separately freezes exact challenger identifiers by horizon, method, implementation, source and shadow start. Local review requires at least 100 settled calls across at least 30 signal dates and a Wilson 95% lower bound above 90%. Five independent sessions see the same evidence without each other's votes. Only compact counts, identifiers, dates and boolean verdicts are shared through promotion_reviews.json. The weekly GitHub gate rejects missing, mismatched, vetoed, future or older-than-14-day approvals. Existing comparative, monthly ticker review and Slack checks still apply. Quota failures leave checkpoints pending. Rerun agents.py without --refresh to resume a slot using the current reports.
 
 | Management role | Work |
 | --- | --- |
@@ -131,11 +133,11 @@ Inspect `V1/state/supervisor/health.json` for missing stages and diagnostics, `m
 
 Windows Task Scheduler runs StockChinaGPT-V1-Research at 08:30, 12:30, 16:30 and 20:30 Beijing time on this Windows host. The PC needs a signed-in Windows session, network connectivity, Git push credentials, a signed-in Codex CLI with GPT-6.3 Astra access, and sufficient usage quota. Missed starts can run when the PC is available. The task uses the bundled Python runtime or python.exe. Run V1/install.ps1 once on a new machine. V1/nightly.ps1 refreshes StockData and runs the pipeline. Inspect V1/memory for logs and per-slot JSON records. Disable with Disable-ScheduledTask -TaskName StockChinaGPT-V1-Research.
 
-The quantitative track uses seven distinct ephemeral read-only Codex sessions. The engineer and experiment agent use separate sessions with a common frozen input so the common stress period is chosen without seeing candidate scores. Up to eight distinct valid expressions share one feature and baseline computation per stock across up to four processes. Each formula retains its own pre-2026 cutoff and non-overlapping signal history. The shortlist favors candidates passing all numerical checks and then the highest full-period Wilson lower bound. All trial metrics go to the reviewer. If none pass, the leading failure is reviewed for lessons and cannot advance. The director prioritizes failures, the market researcher can search the web, the quant refines the hypothesis, the engineer writes a vector arithmetic expression, the experiment agent chooses a stress period and triggers the backtest, the independent reviewer audits the result, and the evolution manager records the decision and lessons. The last ten experiments inform new hypotheses. Each session has a 240 second timeout. The script stops on failure and a same-slot rerun resumes saved steps. No fallback model is selected. Model-provided references require independent verification.
+The quantitative track uses seven distinct ephemeral read-only Codex sessions. The engineer and experiment agent use separate sessions with a common frozen input so the common stress period is chosen without seeing candidate scores. Up to eight distinct valid expressions share one feature and baseline computation per stock across up to four processes. Each formula retains its own pre-2026 cutoff and non-overlapping signal history. The shortlist favors candidates passing all numerical checks and then the strongest qualifying ticker by Wilson lower bound, with full-period results as a tie-breaker. All trial metrics go to the reviewer. If none pass, the leading failure is reviewed for lessons and cannot advance. The director prioritizes failures, the market researcher can search the web, the quant refines the hypothesis, the engineer writes a vector arithmetic expression, the experiment agent chooses a stress period and triggers the backtest, the independent reviewer audits the result, and the evolution manager records the decision and lessons. The last ten experiments inform new hypotheses. Each session has a 240 second timeout. The script stops on failure and a same-slot rerun resumes saved steps. No fallback model is selected. Model-provided references require independent verification.
 
 Only validated arithmetic over the 13 existing causal features is interpreted. Backtesting stays in Python under fixed entry, exit and data-split rules. Repeated use of 2026 makes these exploratory results. A candidate needs at least 300 full-period and 100 stress-period observations, 20 signal dates in each, 40% precision and a higher Wilson lower bound than all four baselines in both samples, plus both agents' approval. This threshold admits a research candidate only.
 
-Accepted formulas are added to the public repository in V1/proposals.json through a separate Git index. Research transcripts remain local. GitHub registers these candidates for prospective shadow evaluation at 22:18 Beijing time. Weekly comparisons use only outcomes from signals after registration. Existing monthly retirement and daily Slack controls still apply. Scheduled checks read both registry snapshots from one fetched GitHub revision, falling back to local copies when offline. The local CLI uses the signed-in account and its usage limits. No API key is uploaded to GitHub. No trades are submitted.
+Accepted formulas are added to the public repository in V1/proposals.json through a separate Git index. Research transcripts remain local. GitHub registers these candidates for prospective shadow evaluation at 22:18 Beijing time. Weekly comparisons use only outcomes from signals after registration. Existing monthly ticker review and daily Slack controls still apply. Scheduled checks read both registry snapshots from one fetched GitHub revision, falling back to local copies when offline. The local CLI uses the signed-in account and its usage limits. No API key is uploaded to GitHub. No trades are submitted.
 
 ## Permanent candlestick research
 
@@ -162,7 +164,7 @@ Each daily record lives in V1/memory/discovery/YYYY-MM-DD.json. The catalog.json
 
 The interpreter in features.py accepts raw open, high, low, close and volume, arithmetic, absolute values, trailing means, standard deviations, extrema, correlations, percentile ranks and positive lags. Expressions are limited to 220 characters, 12 calls and windows of at most 120 stock bars. No generated Python statements or external data access are allowed. Missing or infinite scores are excluded. Standalone indicators use V1 training and validation thresholds. Breakout filters use the 80th percentile of at least 20 qualifying training scores within the frozen breakout signal. Only the existing fixed backtest code can evaluate these indicators.
 
-Passing both review votes and the historical gates submits the category and primary indicator to the GitHub proposal registry with a separate ID prefix. Weekly review requires the existing comparative tests and the independent promotion gate documented above. Under-sampled discoveries expire at weekly review after 90 days. Active discoveries participate in recurring monitoring and monthly retirement. The GitHub report discovery_categories.json lists proposal status. Existing Slack conditions still apply. A research result never places a trade.
+Passing both review votes and the historical gates submits the category and primary indicator to the GitHub proposal registry with a separate ID prefix. Weekly review requires the existing comparative tests and the independent promotion gate documented above. Under-sampled discoveries expire at weekly review after 90 days. Active discoveries participate in recurring monitoring and monthly ticker review. The GitHub report discovery_categories.json lists proposal status. Existing Slack conditions still apply. A research result never places a trade.
 
 ## Cross-research synthesis
 
@@ -172,7 +174,7 @@ V1 recomputes the four component votes on the same stock and date before enforci
 
 V1/memory/synthesis contains the dated research record, full.csv, later.csv, trends.csv, stocks.csv, disagreements.csv, precision_deltas.csv, outcomes.csv.gz and latest_research.csv. The disagreement table is descriptive and includes overlapping events. Read vote codes as four-character strings. Coverage counts accepted opportunities before spacing. Performance tables enforce spacing. Latest research rows are not alerts.
 
-Only the primary may advance. In addition to the existing gates, it must beat each component in both periods, have a positive lower 95% bound for each full-period precision difference, and receive all three affirmative decisions. V1 resamples five consecutive signal dates in circular blocks 2,000 times with the same dates across methods and stocks. This check does not correct selection bias or repeated testing. Approved configurations are public data-only proposals. GitHub applies prospective review, monthly retirement and the existing Slack requirements.
+Only the primary may advance. In addition to the existing gates, it must beat each component in both periods, have a positive lower 95% bound for each full-period precision difference, and receive all three affirmative decisions. V1 resamples five consecutive signal dates in circular blocks 2,000 times with the same dates across methods and stocks. This check does not correct selection bias or repeated testing. Approved configurations are public data-only proposals. GitHub applies prospective review, monthly ticker review and the existing Slack requirements.
 
 ## Generative pretraining experiment
 
@@ -223,11 +225,15 @@ See [the December 2026 comparison](architecture_results.md) for the protocol and
 
 Run `python V1/run.py check --ten` from the repository root. Local refresh and GitHub run this category alongside the five-session forecast. It refits breakout, pullback, reversal and logistic signals with ten-bar labels and ten-session spacing. The close generates a signal. The next tradable entry must be the following session's open, with positive volume and a non-locked range. A hit requires a positive-volume high strictly above 115% of that open on sessions 2–10. The price_hit column separately measures moves from signal close on sessions 1–10. The target column is a close-based reference. Missing or locked entries count as misses after maturity.
 
-Reports live under V1/out/10d15. Nightly generated challengers and method pauses use registry_10d15.json. Five-day LLM proposals and neural checkpoints stay separate.
+Reports live under V1/out/10d15. Nightly generated challengers and explicit administrative holds use registry_10d15.json. Five-day LLM proposals and neural checkpoints stay separate.
 
 ### Slack eligibility for both horizons
 
-Each horizon uses its own rolling 365-day history of completed predictions for the same ticker and method. A record passes with at least 10 completed predictions and precision strictly above 90%, or with at least 3 completed predictions and no misses. A streak of three wins cannot erase an earlier miss in that window. Both paths require a fresh close, at least 95% market coverage and an eligible method with at least 30 signal dates and a method-wide 95% Wilson lower bound above 90%.
+Each horizon uses its own rolling 365-day history of completed predictions for the same ticker and method. A record passes with at least 10 completed predictions and precision strictly above 90%, or with at least 3 completed predictions and no misses. A streak of three wins cannot erase an earlier miss in that window. Both paths require a fresh close, at least 95% market coverage and a released method with no administrative hold.
+
+One method is sufficient. Other tickers' results cannot qualify or disqualify a signal. Market-wide statistics are diagnostics. The monthly review reports per-ticker results and never pauses a released method based on pooled performance. Experimental code still requires independent review for release. Explicit holds in `paused` take priority over release.
+
+`summary.json` counts distinct tickers in `alerts` and ticker-method pairs in `alert_pairs`. Each row of `alerts.csv` preserves one method's history. Slack groups these rows by ticker within each horizon. Agreements do not multiply the number of observed outcomes or imply an accuracy improvement.
 
 Each Slack line shows wins over completed predictions and the percentage, such as `Historical wins 11/12 (91.67%)`. Perfect records of 3–9 predictions carry the small-sample label `小样本`. Pending predictions and close-based price touches do not count as completed wins.
 
@@ -247,6 +253,8 @@ The Windows refresh invokes `python V1/forward.py` after scoring. Only a current
 The five-session control includes the original pretrained signals. Its volume variant requires three positive-volume sessions below their respective preceding 20-bar means followed by increasing volume on the signal day. GPU results are separated by checkpoint. Both horizons track the four base methods and the context study. Counts refer to stock-method calls, including paused research methods. They are not unique stocks or trade instructions.
 
 Outcomes are recorded once after the entire window matures, using V1 calendar spacing and next-open rules. V1/out/forward reports pending and settled calls separately. A blank precision means no settled calls. Management receives this evidence separately from retrospective scores. These records cannot authorize alerts or override independent review.
+
+Starting with the first new close after the ticker rule was installed, local forward snapshots also freeze which methods passed the historical screen for each ticker. Existing snapshots remain unchanged. Under `V1/out/forward`, `5d_tickers.csv` and `10d_tickers.csv` report settled outcomes for these pairs. The corresponding `5d_agreement.csv` and `10d_agreement.csv` separate solo and corroborated signals within the same pair. These are local research observations, not delivery receipts.
 
 ## Ten-session neural research
 

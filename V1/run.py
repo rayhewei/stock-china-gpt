@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 from models import signals, BASE_NAMES
 from audit import audit
-from alert_policy import alert_mask
+from alert_policy import alert_mask, eligible_methods, sample_gate
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / 'out'
@@ -24,6 +24,21 @@ def stats(events, keys):
     s['price_precision'] = s.price_hits / n
     s['lower95'] = (p + 1.96**2/(2*n) - 1.96*np.sqrt((p*(1-p)+1.96**2/(4*n))/n))/(1+1.96**2/n)
     return s.sort_values(['lower95','n'],ascending=False)
+
+
+def ticker_support(events, asof):
+    """Exploratory support for one candidate on mature, non-overlapping calls."""
+    since = str(pd.Timestamp(asof).date()-timedelta(days=365))
+    sample = events[events.hit.notna() & events.date.between(since,asof)]
+    if sample.empty:
+        return dict(tested=0,matched=0,examples=[])
+    if sample.method.nunique()!=1 or sample.duplicated(['code','date']).any():
+        raise ValueError('Expected one method and distinct ticker dates')
+    records = stats(sample,['code'])
+    strong = records[sample_gate(records.wins,records.n)]
+    examples = strong.head(5).reset_index()[['code','n','wins','precision','lower95']]
+    return dict(tested=len(records),matched=len(strong),
+                examples=json.loads(examples.to_json(orient='records')))
 
 
 PROPOSALS = HERE/'proposals.json'
@@ -91,12 +106,15 @@ def research(reg,events,asof,horizon=5):
     # A nightly candidate gets one historical screen. Weekly winners enter shadow testing.
     week = NOW.strftime('%G-%V')
     month = NOW.strftime('%Y-%m')
-    scores = stats(events,['method'])
     if MODE=='nightly':
         seed = int(NOW.strftime('%Y%m%d'))
         name = f'challenger_{seed}'
-        if name in scores.index:
-            reg['pool'][str(seed)] = float(scores.loc[name,'lower95'])
+        # Rank a new research candidate by its strongest supported ticker.
+        # This determines research order only. It never releases a model.
+        candidate = events[events.method==name]
+        if not candidate.empty:
+            examples = ticker_support(candidate,asof)['examples']
+            reg['pool'][str(seed)] = examples[0]['lower95'] if examples else 0.
         if reg.get('week',week)!=week and reg['pool']:
             choices = [s for s in reg['pool'] if s<str(seed)]
             if choices:
@@ -129,17 +147,9 @@ def research(reg,events,asof,horizon=5):
         reg['week'] = week
         if reg.get('month')!=month:
             recent = events[events.date>=str(NOW-timedelta(days=90))]
-            test = stats(recent,['method'])
-            test.to_csv(OUT/'monthly.csv')
-            for key in list(reg['active']):
-                name = 'challenger_'+key
-                if name not in test.index or test.loc[name,'lower95']<=test.reindex(BASE_NAMES).lower95.max():
-                    del reg['active'][key]
-            for name in BASE_NAMES:
-                if name in test.index and test.loc[name,'n']>=100 and test.loc[name,'precision']<.9*scores.loc[name,'precision']:
-                    reg['paused'][name]=month
-                else:
-                    reg['paused'].pop(name,None)
+            # Performance is rechecked for each pair on every close. Only an
+            # explicit administrative stop can pause a released method globally.
+            stats(recent,['code','method']).to_csv(OUT/'monthly.csv')
             reg['month']=month
         REG.write_text(json.dumps(reg,indent=2,sort_keys=True)+'\n')
 
@@ -169,6 +179,36 @@ def evaluate_market(frames,days,seeds=(),candidates=None,workers=None,horizon=5)
         return pd.DataFrame(r for job in jobs for r in _ticker(job))
     with ProcessPoolExecutor(workers,initializer=worker_registry,initargs=(FORMULAS,)) as pool:
         return pd.DataFrame(r for batch in pool.map(_ticker,jobs,chunksize=12) for r in batch)
+
+
+def screen(rows, pairs, asof, reg):
+    """Apply one horizon's completed history to signals on that close only."""
+    live = rows.loc[rows.date==asof,['code','method','date','close','target']]
+    if live.duplicated(['code','method']).any():
+        raise ValueError('Duplicate ticker and method at close')
+    live = live.join(pairs,on=['code','method'],validate='many_to_one')
+    live['alert'] = alert_mask(live, eligible_methods(BASE_NAMES,reg))
+    live['qualifying_methods'] = live.groupby('code').alert.transform('sum').astype(int)
+    return live
+
+
+def write_screen(out, rows, pairs, reg, asof, horizon, coverage, total):
+    live = screen(rows,pairs,asof,reg)
+    alerts = live[live.alert]
+    live.to_csv(out/'latest.csv',index=False)
+    alerts.to_csv(out/'alerts.csv',index=False)
+    # Keep individual wins and uncertainty even if several methods agree.
+    ranked = alerts.sort_values(['qualifying_methods','lower95','code','method'],
+                                ascending=[False,False,True,True])
+    cols = ['code','method','n','wins','precision','lower95','qualifying_methods']
+    samples = ranked[cols].head(12).astype({'n':int,'wins':int})
+    summary = dict(asof=asof,coverage=coverage,total=total,horizon=horizon,threshold_pct=horizon+5,
+                   alerts=int(alerts.code.nunique()),alert_pairs=len(alerts),
+                   corroborated=int(alerts.loc[alerts.qualifying_methods>1,'code'].nunique()),
+                   historical_examples=json.loads(samples.to_json(orient='records')))
+    (out/'summary.json').write_text(json.dumps(summary,allow_nan=False))
+    print('latest',len(live),'qualified tickers',summary['alerts'],'pairs',len(alerts))
+    return summary
 
 
 def main():
@@ -240,15 +280,7 @@ def main():
         pairs[pairs.precision>.9].to_csv(OUT/(label+'_over90.csv'))
         print(label,asof,coverage,methods,sep='\n')
     pd.crosstab(done.method,done.status).to_csv(OUT/'failures.csv')
-    eligible = (set(BASE_NAMES)-set(reg['paused'])) | {'challenger_'+s for s in reg['active']}
-    live = rows[rows.date==asof][['code','method','date','close','target']].join(pairs,on=['code','method'])
-    live = live.join(methods[['lower95','dates']],on='method',rsuffix='_method')
-    live['alert'] = alert_mask(live, eligible)
-    live.to_csv(OUT/'latest.csv',index=False)
-    alerts = live[live.alert]
-    alerts.to_csv(OUT/'alerts.csv',index=False)
-    print('latest',len(live),'qualified',len(alerts))
-    (OUT/'summary.json').write_text(json.dumps(dict(asof=asof,coverage=coverage,total=len(frames),alerts=len(alerts),horizon=10 if ten else 5,threshold_pct=15 if ten else 10)))
+    write_screen(OUT,rows,pairs,reg,asof,horizon,coverage,len(frames))
     if MODE=='daily' and asof!=str(NOW):
         print('No fresh close. Notifications suppressed.')
 

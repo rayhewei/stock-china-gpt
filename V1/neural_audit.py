@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import pandas as pd
 from run import stats
-from alert_policy import STANDARD_MIN, sample_gate, method_gate
+from alert_policy import STANDARD_MIN, sample_gate
 
 OUT = Path(__file__).resolve().parent/'out'
 
@@ -15,10 +15,7 @@ def audit(rows):
     mature['hit'] = mature.hit.astype(int)
     mature['price_hit'] = 0
     pairs = stats(mature,['method','code']).drop(columns=['price_hits','price_precision'])
-    methods = stats(mature,['method'])
-    pairs = pairs.join(methods[['dates','lower95']],on='method',rsuffix='_method')
     pairs['sample_gate'] = sample_gate(pairs.wins, pairs.n)
-    pairs['method_gate'] = method_gate(pairs.dates_method, pairs.lower95_method)
     pairs['perfect'] = pairs.wins==pairs.n
     return pairs
 
@@ -43,7 +40,8 @@ def main():
             perfect_at_least_ten=int((perfect.n>=STANDARD_MIN).sum()),
             over90_at_least_ten=int((pairs.sample_gate & (pairs.n>=STANDARD_MIN)).sum()),
             perfect_three_to_nine=int((pairs.sample_gate & (pairs.n<STANDARD_MIN)).sum()),
-            both_gates=int((pairs.sample_gate & pairs.method_gate).sum()))
+            supported_pairs=int(pairs.sample_gate.sum()),
+            supported_tickers=int(pairs[pairs.sample_gate].index.get_level_values('code').nunique()))
     (dest/'summary.json').write_text(json.dumps(report,indent=2))
     print(report)
 

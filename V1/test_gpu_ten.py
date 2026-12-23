@@ -65,6 +65,6 @@ class GPU10Tests(unittest.TestCase):
         self.assertTrue(table.loc[('m','a'),'sample_gate'])
         self.assertFalse(table.loc[('m','b'),'sample_gate'])
         self.assertTrue(table.loc[('m','c'),'sample_gate'])
-        self.assertFalse(table.loc[('m','c'),'method_gate'])
+        self.assertNotIn('method_gate',table.columns)
         with self.assertRaises(ValueError):
             audit(pd.concat([data,data]))

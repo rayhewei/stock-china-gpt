@@ -59,6 +59,7 @@ def measure_many(sources,stress,workers=None,*,report=None):
             data[KEY] = t[name]
         return data
     return [dict(asof=days[-1],stocks=len(frames),full=select(full,name),stress=select(stressed,name),
+                 ticker_support=run.ticker_support(done[done.method==name],days[-1]),
                  failures=done[done.method==name].status.value_counts().to_dict()) for name in candidates]
 
 
@@ -84,10 +85,12 @@ def screen(sources,stress):
 def shortlist(sources,results):
     def rank(i):
         r = results[i]
-        return passed(r), r['full'].get(KEY,{}).get('lower95',-1)
+        examples = r.get('ticker_support',{}).get('examples',[])
+        return passed(r), examples[0]['lower95'] if examples else -1, r['full'].get(KEY,{}).get('lower95',-1)
     best = max(range(len(results)),key=rank)
     return dict(engineer=sources[best],results=results[best],
-                trials=[dict(source=s,full=r['full'].get(KEY),stress=r['stress'].get(KEY))
+                trials=[dict(source=s,full=r['full'].get(KEY),stress=r['stress'].get(KEY),
+                             ticker_support=r.get('ticker_support',{}))
                         for s,r in zip(sources,results)])
 
 

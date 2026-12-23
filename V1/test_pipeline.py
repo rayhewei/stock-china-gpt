@@ -24,8 +24,8 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(alert_mask(rows,{'active'}).tolist(),[
             False,True,True,False,False,False,True,True,False,True,False])
         self.assertFalse(alert_mask(rows,{'other'}).any())
-        self.assertFalse(alert_mask(rows.assign(lower95_method=.90),{'active'}).any())
-        self.assertFalse(alert_mask(rows.assign(dates_method=29),{'active'}).any())
+        pd.testing.assert_series_equal(alert_mask(rows,{'active'}),
+            alert_mask(rows.assign(lower95_method=.05,dates_method=1),{'active'}))
 
     def test_perfect_sample_keeps_tickers_and_methods_separate(self):
         from neural_audit import audit
@@ -90,8 +90,9 @@ class PipelineTests(unittest.TestCase):
                 self.assertIn('10交易日内涨超15%' if ten else '5交易日内涨超10%',text)
                 self.assertIn('A breakout 收盘 10，Historical wins 3/3 (100.00%) · 小样本',text)
                 self.assertIn('B breakout 收盘 10，Historical wins 11/12 (91.67%)',text)
-                self.assertEqual(text.count('Historical wins'),2)
-                self.assertEqual(text.count('小样本'),1)
+                self.assertIn('E breakout 收盘 10，Historical wins 6/6 (100.00%)',text)
+                self.assertEqual(text.count('Historical wins'),3)
+                self.assertEqual(text.count('小样本'),2)
                 send.reset_mock()
 
     def test_slack_rejects_invalid_win_counts(self):

@@ -80,7 +80,26 @@ def capture(frames,day,horizon,*,source=None,breakout=None):
         capture_shadow(base,day,horizon,signals,add)
         for method in BASE_NAMES:
             add(method,signals[signals.method==method])
-        return dict(policies=policies,missing=missing,universe=len(frames),coverage=meta['coverage'])
+        # Freeze eligibility at issuance. Never infer a historical alert from
+        # the latest method registry or from wins observed after the fact.
+        screened = {}
+        if 'qualifying_methods' in signals:
+            from alert_policy import sample_gate
+            picks = signals[signals.alert.eq(True)]
+            if (len(picks)!=meta['alert_pairs'] or picks.code.nunique()!=meta['alerts']
+                    or not sample_gate(picks.wins,picks.n).all()):
+                raise ValueError('Inconsistent ticker screen')
+            for method,group in picks.groupby('method'):
+                if method not in BASE_NAMES:
+                    if not re.fullmatch(r'challenger_[0-9]+',method):
+                        raise ValueError('Unrecognized released method')
+                    add(method,group)
+            for code,group in picks.groupby('code'):
+                if not group.qualifying_methods.eq(len(group)).all():
+                    raise ValueError('Inconsistent corroboration count')
+                screened[code] = sorted(group.method)
+        return dict(policies=policies,missing=missing,universe=len(frames),
+                    coverage=meta['coverage'],screened=screened)
     if source not in SOURCES[horizon]:
         raise ValueError('Unknown capture source')
     context = OUT/'context'
@@ -252,7 +271,8 @@ def settle(store,days,frames,horizon):
                 result = read(file)
                 if result['end']!=days[i+horizon]:
                     raise ValueError('Calendar changed after settlement')
-                events.append(result)
+                methods = snap.get('screened',{}).get(code,[])
+                events.append(dict(result,qualifying_methods=len(methods) if method in methods else 0))
     table = pd.DataFrame.from_dict(counts,orient='index').rename_axis('method')
     done = pd.DataFrame(events)
     if events:
@@ -262,6 +282,25 @@ def settle(store,days,frames,horizon):
             table[col] = float('nan')
     table['pending'] = table.issued-table.n.fillna(0)
     return table,done
+
+
+def ticker_results(dest,h,done):
+    """Compare solo and corroborated calls within each ticker-method pair."""
+    keys = ['code','method']
+    pairs = pd.DataFrame(columns=keys+['n','wins','dates','precision','lower95'])
+    split = pd.DataFrame(columns=[*pairs.columns,'corroborated'])
+    if not done.empty:
+        calls = done[done.qualifying_methods>0].copy()
+        if not calls.empty:
+            calls['corroborated'] = calls.qualifying_methods>1
+            pairs = stats(calls,keys).reset_index()
+            split = stats(calls,keys+['corroborated']).reset_index()
+    pairs.to_csv(dest/f'{h}d_tickers.csv',index=False)
+    split.to_csv(dest/f'{h}d_agreement.csv',index=False)
+    cols = ['code','method','n','wins','precision','lower95']
+    return dict(settled_pairs=len(pairs),settled_tickers=int(pairs.code.nunique()),
+                examples=json.loads(pairs[cols].head(12).to_json(orient='records')),
+                by_agreement=json.loads(split[cols+['corroborated']].head(12).to_json(orient='records')))
 
 
 def main(*,early=False):
@@ -280,6 +319,7 @@ def main(*,early=False):
         table.to_csv(dest/f'{h}d.csv')
         done.to_csv(dest/f'{h}d_outcomes.csv',index=False)
         report[str(h)] = json.loads(table.to_json(orient='index'))
+        report.setdefault('tickers',{})[str(h)] = ticker_results(dest,h,done)
         from collaboration.prospective import comparisons
         report.setdefault('board',{})[str(h)] = comparisons(done)
         print(h,'sessions',table.issued.sum(),'issued',len(done),'matured')

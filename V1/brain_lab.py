@@ -166,7 +166,9 @@ def run(root,day,action):
         stress_ablations[key] = _metric(base[subset & stress])
     stress_count = int((selected & stress).sum())
     retention = {k:round(stress_count/m['n'],6) if m['n'] else None for k,m in stress_ablations.items()}
+    from run import ticker_support
     return dict(action=plan,asof=day,exploratory=True,mature=len(d),
+        ticker_support=ticker_support(sample,day),
         full=_metric(sample),control=_metric(base),stress=_metric(base[selected & stress]),
         stress_control=_metric(base[stress]),coverage=round(len(sample)/len(d),6) if len(d) else None,
         delta95=[round(float(x),6) if x is not None else None for x in ci],

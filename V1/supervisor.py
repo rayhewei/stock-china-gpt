@@ -26,7 +26,7 @@ TASKS = {
     'organization_architect': 'Review division of labor. Choose two different specialties for the director and gap analyst. Replace redundant specialties. Propose a missing role and justify any retirement. Add "director" and "gap_analyst" to JSON using only '+str(SPECIALTIES),
     'resource_manager': 'Allocate CPU workers, parallel LLM calls and one nightly GPU challenger based on evidence. Add integer "workers" (1-4), integer "parallel" (1-2), and "gpu" from '+str(GPU),
     'operations_manager': 'Diagnose gaps in workload completion. Recommend recovery and prioritize a track. Add "priority" from '+str(tuple(TRACKS)),
-    'chief_supervisor': 'Prioritize incremental information from breadth, sectors, earnings and selective abstention. Check coverage and uncertainty in context_study. Assign a new falsifiable research question to the next director. Target >90% prospective precision without weakening sample or validation rules. Use audit findings. Add "focus" from '+str(SPECIALTIES)
+    'chief_supervisor': 'Prioritize >90% prospective precision for individual ticker-method pairs. Ask which tickers show repeatability and whether agreement helps on unseen calls. Assign a falsifiable test to the next director. Check sample sizes, coverage, uncertainty and audit findings. Add "focus" from '+str(SPECIALTIES)
 }
 
 
@@ -148,7 +148,7 @@ def periods(now,failed):
     from portfolio import DUTIES
     day = now.date().isoformat()
     hour = now.strftime('%Y-%m-%d-%H')
-    roster = '-'+organization.fingerprint([organization.TEAMS,DUTIES])[:10]
+    roster = '-'+organization.fingerprint([organization.TEAMS,DUTIES,api.OBJECTIVE])[:10]
     return dict(performance_auditor=day+('-close' if now.hour>=16 else ''),
                 organization_architect=now.strftime('%G-W%V')+roster,
                 resource_manager=day,operations_manager=(hour if failed else day)+roster,
@@ -196,6 +196,10 @@ def manage(now,status):
     folder.mkdir(parents=True,exist_ok=True)
     evidence = dict(health=status,performance=audit(api.SLOT,api.MEM),prior=read(PLAN),
                     close=read(api.HERE/'out'/'summary.json'),gpu=resources())
+    if evidence['prior'].get('objective')!=api.OBJECTIVE:
+        evidence['prior'] = {}
+    evidence['tickers'] = {str(h):organization.ticker_evidence(
+        api.HERE/'out',evidence['close'].get('asof'),h) for h in (5,10)}
     for name in ('rolling_methods.csv','failures.csv'):
         path = api.HERE/'out'/name
         if path.exists():
@@ -305,7 +309,7 @@ def manage(now,status):
             errors[role] = row.get('error','interrupted')
     answers = evidence['management']
     structure(HOME,periods(now,False)['organization_architect'],answers)
-    plan = dict(time=now.isoformat(),model=api.MODEL,accepted={},issued=issued)
+    plan = dict(time=now.isoformat(),model=api.MODEL,objective=api.OBJECTIVE,accepted={},issued=issued)
     for role in TASKS:
         reply = answers.get(role,{})
         if reply:

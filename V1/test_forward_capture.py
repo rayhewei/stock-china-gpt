@@ -145,6 +145,20 @@ class ForwardCaptureTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 f.settle(self.store,self.days,self.frames,5)
 
+    def test_ticker_screen_frozen_before_outcomes_and_never_retagged(self):
+        path = self.out/'latest.csv'
+        live = pd.DataFrame(dict(date=self.day,code='A',method=['breakout','pullback'],
+                                 alert=True,wins=[3,4],n=[3,4],qualifying_methods=2))
+        live.to_csv(path,index=False)
+        self.write(self.out/'summary.json',asof=self.day,horizon=5,total=2,coverage=2,
+                   alerts=1,alert_pairs=2)
+        self.record()
+        live.assign(alert=False,qualifying_methods=0).to_csv(path,index=False)
+        self.record()
+        self.assertEqual(f.snapshot(self.path,5)['screened'],{'A':['breakout','pullback']})
+        _,done = f.settle(self.store,self.days,self.frames,5)
+        self.assertEqual(done[done.method.isin(['breakout','pullback'])].qualifying_methods.tolist(),[2,2])
+
     def test_legacy_close_is_never_extended(self):
         self.write(self.path,day=self.day,horizon=5,created=self.start.isoformat(),policies={'breakout':['B']})
         self.neural('generative',self.day)
