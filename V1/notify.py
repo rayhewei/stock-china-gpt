@@ -6,6 +6,18 @@ import os
 from pathlib import Path
 import re
 from urllib.request import Request, urlopen
+from alert_policy import STANDARD_MIN, sample_gate
+
+
+def signal_line(row):
+    # A left join on historical results can serialize integer counts as "3.0".
+    wins, n = float(row['wins']), float(row['n'])
+    if not (wins.is_integer() and n.is_integer() and sample_gate(wins, n)):
+        raise ValueError('Invalid completed prediction counts for Slack alert')
+    wins, n = int(wins), int(n)
+    note = ' · 小样本' if n < STANDARD_MIN else ''
+    return (f"{row['code']} {row['method']} 收盘 {row['close']}，"
+            f"Historical wins {wins}/{n} ({wins/n:.2%}){note}")
 
 
 def main(ten=False):
@@ -46,10 +58,11 @@ def main(ten=False):
     today = str(datetime.now(timezone(timedelta(hours=8))).date())
     with (out/'alerts.csv').open() as f:
         rows = [r for r in csv.DictReader(f) if r['date']==today and r['alert']=='True']
-    for i in range(0,len(rows),30):
-        lines = [f"V1 {today} 收盘观察，次日开盘买入，信号后第2至{horizon}交易日内涨超{threshold}%的研究信号。历史命中不代表未来收益。"]
-        for r in rows[i:i+30]:
-            lines.append(f"{r['code']} {r['method']} 收盘 {r['close']}，组合历史命中 {r['wins']}/{r['n']}")
+    signals = [signal_line(r) for r in rows]
+    for i in range(0,len(signals),30):
+        lines = [f"V1 {today} 收盘观察，次日开盘买入，信号后第2至{horizon}交易日内涨超{threshold}%的研究信号。",
+                 "历史命中按同一股票、同一方法近365天已完成的预测统计。历史命中不代表未来收益。"]
+        lines.extend(signals[i:i+30])
         try:
             body = dict(text='\n'.join(lines))
             if token:

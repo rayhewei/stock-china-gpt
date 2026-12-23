@@ -62,7 +62,7 @@ class GPU10Tests(unittest.TestCase):
         table = audit(data)
         self.assertEqual(table.loc[('m','a'),'n'],9)
         self.assertTrue(table.loc[('m','a'),'perfect'])
-        self.assertFalse(table.loc[('m','a'),'sample_gate'])
+        self.assertTrue(table.loc[('m','a'),'sample_gate'])
         self.assertFalse(table.loc[('m','b'),'sample_gate'])
         self.assertTrue(table.loc[('m','c'),'sample_gate'])
         self.assertFalse(table.loc[('m','c'),'method_gate'])

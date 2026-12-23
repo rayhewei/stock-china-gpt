@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 from models import signals, BASE_NAMES
 from audit import audit
+from alert_policy import alert_mask
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / 'out'
@@ -242,8 +243,7 @@ def main():
     eligible = (set(BASE_NAMES)-set(reg['paused'])) | {'challenger_'+s for s in reg['active']}
     live = rows[rows.date==asof][['code','method','date','close','target']].join(pairs,on=['code','method'])
     live = live.join(methods[['lower95','dates']],on='method',rsuffix='_method')
-    live['alert'] = (live.method.isin(eligible) & (live.n>=10) & (live.precision>.90)
-                     & (live.lower95_method>.90) & (live.dates_method>=30))
+    live['alert'] = alert_mask(live, eligible)
     live.to_csv(OUT/'latest.csv',index=False)
     alerts = live[live.alert]
     alerts.to_csv(OUT/'alerts.csv',index=False)

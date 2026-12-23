@@ -21,7 +21,8 @@ check 只在本机生成报告。nightly 还会修改模型登记文件 registry
 - 收盘产生信号，同一股票同一方法隔至少五个市场交易日才重新计数。2026 报告仅统计年内有完整窗口的样本。price_precision 指此后第 1 至 5 日最高价严格超过信号收盘价的 110%。target 为对应的最低分位报价。precision 按第 1 日开盘价买入、第 2 至 5 日盘中严格超过买价的 110% 计算。次日无交易或一字板按未命中。停牌不会延长回测窗口。训练阶段按个股已有日线计算窗口。
 - 预测的是窗口内突破门槛，未预测具体成交时刻或精确最高价。触价不保证成交，未扣税费、滑点，未复权会受除权除息影响。固定股票池有幸存者偏差，不同信号可能同日相关。Wilson 下限仅用于筛选，不构成收益承诺。
 - 2026_methods、2026_pairs 分别汇总策略及个股策略。2026_over90 与 2026_price_over90 分别列出两种口径事后超过 90% 的组合。walk_summary 只用当时已经到期的结果选出高命中组合，再检查下一次。signals 记录入场价、首次达标日、窗口末日和失败原因。latest 含未通过筛选的研究信号，alerts 才是提醒。rolling 使用最近 365 个自然日内发出的已到期信号。
-- 工作日北京时间 15:38 更新评估。仅当行情日期为当天、全池至少 95% 代码更新、个股策略至少 10 次且交易口径命中率超过 90%、策略覆盖至少 30 个信号日期且 95% Wilson 下限超过 90%、策略处于启用状态时，才通过仓库密钥 SLACK 对应的 Slack API 令牌和 SLACK_TEAM、SLACK_CHANNEL 指定的工作区及收件人或 Incoming Webhook 提醒。重复手动运行 daily 可能重复发送。check 不发送。
+- 工作日北京时间 15:38 更新评估。五日和十日目标分别统计同一股票、同一方法近 365 个自然日内发出的已到期预测。个股须满足任一条件，即至少 10 次且交易口径命中率严格超过 90%，或至少 3 次且全部命中。只看最近三次连胜不够。Slack 逐条显示 Historical wins（命中次数/已完成次数及百分比），3 至 9 次全中的记录标为“小样本”。
+- 两种条件均要求行情日期为当天、全池至少 95% 代码更新、策略已启用且覆盖至少 30 个信号日期、策略整体命中率的 95% Wilson 下限严格超过 90%。通过仓库密钥 SLACK 对应的 Slack API 令牌和 SLACK_TEAM、SLACK_CHANNEL 指定的工作区及收件人或 Incoming Webhook 提醒。重复手动运行 daily 可能重复发送。check 不发送。
 - 每晚 22:18 以日期为种子生成随机交互特征逻辑回归并回测。每周首轮用历史 Wilson 下限选出上周最佳候选，先观察入围后的新数据。至少 20 个信号日且候选有 100 个到期样本，优于同期基础方法和已推广模型才推广。每月首轮按近 90 天淘汰不再领先的挑战者，暂停近期样本至少 100 且命中率低于自身全期 90% 的基础模型，恢复后可重新启用。基础模型保留用于对照。状态写回主分支，GitHub 的随机模型流程可独立运行，另有本地 GPT-6.3 研究任务。
 
 ## Forty-role research organization
@@ -222,7 +223,13 @@ See [the December 2026 comparison](architecture_results.md) for the protocol and
 
 Run `python V1/run.py check --ten` from the repository root. Local refresh and GitHub run this category alongside the five-session forecast. It refits breakout, pullback, reversal and logistic signals with ten-bar labels and ten-session spacing. The close generates a signal. The next tradable entry must be the following session's open, with positive volume and a non-locked range. A hit requires a positive-volume high strictly above 115% of that open on sessions 2–10. The price_hit column separately measures moves from signal close on sessions 1–10. The target column is a close-based reference. Missing or locked entries count as misses after maturity.
 
-Reports live under V1/out/10d15. Nightly generated challengers and method pauses use registry_10d15.json. Five-day LLM proposals and neural checkpoints stay separate. Daily Slack messages require a fresh close, an eligible method with at least 30 signal dates and a Wilson lower bound above 90%, and more than 90% precision across at least ten completed stock-method calls.
+Reports live under V1/out/10d15. Nightly generated challengers and method pauses use registry_10d15.json. Five-day LLM proposals and neural checkpoints stay separate.
+
+### Slack eligibility for both horizons
+
+Each horizon uses its own rolling 365-day history of completed predictions for the same ticker and method. A record passes with at least 10 completed predictions and precision strictly above 90%, or with at least 3 completed predictions and no misses. A streak of three wins cannot erase an earlier miss in that window. Both paths require a fresh close, at least 95% market coverage and an eligible method with at least 30 signal dates and a method-wide 95% Wilson lower bound above 90%.
+
+Each Slack line shows wins over completed predictions and the percentage, such as `Historical wins 11/12 (91.67%)`. Perfect records of 3–9 predictions carry the small-sample label `小样本`. Pending predictions and close-based price touches do not count as completed wins.
 
 ## Market and sector research
 
