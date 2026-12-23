@@ -1,0 +1,134 @@
+"""Loopback-only read-only dashboard. No shell, filesystem routes or remote assets."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from html import escape as esc
+from urllib.parse import parse_qs,urlsplit
+import json
+import re
+from . import board as b
+
+HOST,PORT = '127.0.0.1',8765
+
+
+def pct(x):
+    return '—' if x is None else f'{x:.2%}'
+
+
+def experiment(t):
+    plan = json.loads(t['plan'])
+    name = esc(' + '.join(x.replace('_',' ') for x in plan['filters'])).title()
+    header = f"""<article><small>Replay {t['id']} &nbsp; · &nbsp; {esc(t['asof'])} &nbsp; · &nbsp; {esc(t['status'])}
+       &nbsp; · &nbsp; Priority {t['priority']}</small><h2>{name}</h2>"""
+    data = json.loads(t['result'] or '{}')
+    if t['status']=='done':
+        from organization import read
+        forward = read(b.HOME/'out'/'forward'/'summary.json')
+        key = 'board_'+t['token'][:24]
+        for h,r in data.items():
+            title = '5 sessions · above 10%' if h=='5' else '10 sessions · above 15%'
+            header += f'<h3>{title}</h3><div class="scroll"><table><tr><th>Policy</th><th>Hits / calls</th><th>Precision</th><th>Coverage</th><th>Stress</th></tr>'
+            for k,x in r['trials'].items():
+                f = x['full']
+                label = 'Combined' if k==r['primary'] else k.replace('_',' ').capitalize()
+                header += f"""<tr><td>{esc(label)}</td><td>{int(f['wins']):,} / {f['n']:,}</td><td>{pct(f['precision'])}</td>
+                    <td>{pct(x['coverage'])}</td><td>{pct(x['stress']['precision'])}</td></tr>"""
+            ci = r['trials']['breakout'].get('change95',[None,None])
+            interval = 'Insufficient evidence' if None in ci else f'{ci[0]*100:+.2f} to {ci[1]*100:+.2f} percentage points'
+            header += f'</table></div><p>95% interval for change vs breakout · {interval}</p>'
+            for key_name,arm in r['trials'].items():
+                if key_name in ('breakout',r['primary']):
+                    continue
+                bounds = arm.get('change95',[None,None])
+                if None not in bounds:
+                    header += f"<p>vs {esc(key_name.replace('_',' '))} · {bounds[0]*100:+.2f} to {bounds[1]*100:+.2f} percentage points</p>"
+            ledger = forward.get(h,{})
+            def score(name):
+                row = ledger.get(name,{})
+                if not row.get('n'):
+                    return f"no settled calls ({int(row.get('pending',0))} pending)"
+                return f"{int(row['wins'])}/{int(row['n'])} settled ({pct(row['precision'])})"
+            header += f'<p>Forward · Combined {score(key)} · Breakout {score(key+"_control")}</p>'
+        header += '<p>Exploratory replay · Stress window '+esc(plan['stress'])+' · No promotion</p>'
+    elif 'error' in data:
+        header += '<p>'+esc(data['error'])+'</p>'
+    return header+f"""<a href="/?thread={t['request']}">Open discussion →</a></article>"""
+
+
+def message(p):
+    body = p['body']
+    if p['channel']=='experiment-requests':
+        try:
+            plan = json.loads(body)
+            body = ' + '.join(plan['filters'])+' · '+plan['stress']+'\n'+plan['rationale']
+        except (ValueError,KeyError,TypeError):
+            pass
+    content = re.sub(r'\*\*([^*\n]+)\*\*',r'<strong>\1</strong>',esc(body))
+    content = re.sub(r'@(\w+)',r'<b>@\1</b>',content)
+    source = esc(p['evidence'])
+    link = '<a href="/?view=experiments">View results →</a>' if source.startswith('task/') else ''
+    return f"""<article><small>{esc(p['asof'])} &nbsp; · &nbsp; #{esc(p['channel'])}</small>
+        <h3>{esc(p['author'].replace('_',' ').title())} <a class="number" href="/?thread={p['id']}">#{p['id']}</a></h3>
+        <div class="body">{content}</div><footer><span>{source}</span>
+        {link}<a href="/?thread={p['id']}">Thread →</a></footer></article>"""
+
+
+def render(args):
+    stats = b.metrics()
+    q = args.get('q','')[:120]
+    channel = args.get('channel','')
+    mode = args.get('view','')
+    tid = args.get('thread','')
+    if not tid.isdigit() or len(tid)>12:
+        tid = ''
+    with b.connect() as db:
+        counts = dict(db.execute('SELECT channel,count(*) FROM posts GROUP BY channel'))
+        tasks = list(db.execute('SELECT * FROM tasks ORDER BY id DESC LIMIT 40'))
+        if mode=='experiments':
+            title = 'Experiment queue'
+            body = ''.join(experiment(t) for t in tasks)
+        else:
+            title = 'Discussion' if tid else ('Search results' if q else channel.replace('-',' ').capitalize() or 'Research feed')
+            rows = b.thread(db,int(tid)) if tid else b.search(db,q,channel)
+            body = ''.join(message(p) for p in rows)
+    nav = ''
+    for k in b.CHANNELS:
+        selected = 'active' if k==channel else ''
+        nav += f'<a class="{selected}" href="/?channel={k}">{k.replace("-"," ").capitalize()} <span>{counts.get(k,0)}</span></a>'
+    if not body:
+        body = '<article>No matching records yet.</article>'
+    css = (b.HOME/'collaboration'/'board.css').read_text(encoding='utf8')
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>V1 · Research board</title><style>{css}</style></head>
+    <body><header><div><a href="/">StockChinaGPT <i>V1</i></a><span>LOCAL &nbsp; / &nbsp; RESEARCH ONLY</span></div></header>
+    <main><nav><a class="major" href="/">All research <span>{stats.get('posts',0)}</span></a>
+    <a class="major" href="/?view=experiments">Experiments <span>{sum(stats.get('experiments',dict()).values())}</span></a>
+    <h4>Channels</h4>{nav}</nav><section>
+    <form><input name="q" value="{esc(q)}" placeholder="Search agents, patterns or findings" aria-label="Search research">
+    <button>Search</button></form><h1>{esc(title)}</h1>
+    <p>Close {esc(stats.get('latest_close') or '—')} &nbsp; · &nbsp; {stats.get('authors',0)} contributors &nbsp; · &nbsp; {stats.get('mentions',0)} mentions</p>
+    {body}</section></main></body></html>"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args):
+        pass
+
+    def do_GET(self):
+        if self.headers.get('Host')!=f'{HOST}:{PORT}':
+            return self.send_error(403)
+        url = urlsplit(self.path)
+        if url.path!='/':
+            return self.send_error(404)
+        if len(self.path)>1024:
+            return self.send_error(414)
+        html = render({k:v[0] for k,v in parse_qs(url.query).items()}).encode()
+        self.send_response(200)
+        self.send_header('Content-Type','text/html; charset=utf-8')
+        self.send_header('Content-Length',str(len(html)))
+        self.send_header('Cache-Control','no-store')
+        self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.end_headers()
+        self.wfile.write(html)
+
+
+if __name__=='__main__':
+    ThreadingHTTPServer((HOST,PORT),Handler).serve_forever()

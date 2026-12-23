@@ -129,10 +129,11 @@ def masks(d,filters):
     return result
 
 
-def replay(root,day,filters,stress):
+def replay(root,day,filters,stress,horizon=10):
     import pandas as pd
     from run import stats
-    rows = pd.read_csv(root/'context'/'10d15'/'decisions.csv',low_memory=False)
+    folder = {5:'5d10',10:'10d15'}[horizon]
+    rows = pd.read_csv(root/'context'/folder/'decisions.csv',low_memory=False)
     disclosed = rows.observed.notna()
     if ((rows.date>day).any() or (rows.loc[disclosed,'observed']>rows.loc[disclosed,'date']).any()
             or (rows.loc[disclosed,'NOTICE_DATE'].astype(str).str[:10]>rows.loc[disclosed,'date']).any()):
@@ -151,7 +152,7 @@ def replay(root,day,filters,stress):
         mask = masks(d,subset)
         trials[key] = dict(full=metric(d[mask]),stress=metric(d[mask & stress_mask]),
                            coverage=float(mask.mean()) if len(d) else 0)
-    return dict(asof=day,horizon=10,stress_period=stress,primary='+'.join(filters),trials=trials,
+    return dict(asof=day,horizon=horizon,stress_period=stress,primary='+'.join(filters),trials=trials,
                 latest=int(masks(current,filters).sum()),exploratory=True)
 
 

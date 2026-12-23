@@ -72,6 +72,14 @@ def capture(frames,day,horizon):
             add(policy,rows[rows[policy].eq(True)])
     else:
         missing.append('context')
+    if 'context' not in missing:
+        try:
+            from collaboration.experiments import shadow_policies
+            for method,subset in shadow_policies(context/name,day,policies['breakout']).items():
+                add(method,subset)
+        except Exception as exc:
+            missing.append('collaboration')
+            print('Board shadow unavailable',type(exc).__name__,flush=True)
     # A new plan can enter shadow monitoring only after its design close.
     if horizon==10 and 'context' not in missing:
         import organization

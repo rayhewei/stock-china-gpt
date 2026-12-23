@@ -24,3 +24,5 @@ foreach ($job in @(
     $options = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes $job.Limit) -MultipleInstances IgnoreNew
     Register-ScheduledTask -Force -TaskName ('StockChinaGPT-V1-' + $job.Name) -Trigger $repeat -Action $managedAction -Settings $options -Principal $principal -Description 'V1 local research supervision and bounded recovery'
 }
+
+if (-not $ManagementOnly) { & (Join-Path $PSScriptRoot 'collaboration\install.ps1') }

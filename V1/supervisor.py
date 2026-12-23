@@ -206,6 +206,7 @@ def manage(now,status):
     if neural and neural['asof']==evidence['close'].get('asof'):
         evidence['exploratory_pair_support'] = neural
     evidence['organization'] = organization.TEAMS
+    evidence['collaboration'] = board_status()
     if evidence['close'].get('asof'):
         day = evidence['close']['asof']
         evidence['department_findings'] = organization.notes(api.MEM,day)
@@ -290,6 +291,14 @@ def recovery(now,slot,pending,running,previous):
                 last_restart=now.timestamp() if due else previous.get('last_restart',0) if same else 0)
 
 
+def board_status():
+    try:
+        from collaboration import board
+        return board.metrics()
+    except Exception as exc:
+        return dict(error=type(exc).__name__)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--running',action='store_true')
@@ -302,11 +311,20 @@ def main():
     if args.manage:
         status = dict(time=now.isoformat(),pending=pending,tracks=checks,running=args.running)
         status['errors'] = manage(now,status)
+        # Resume incomplete board exchanges when the main research runner is idle.
+        if not args.running and not status['errors']:
+            try:
+                from collaboration import discussion
+                discussion.cycle(api)
+            except Exception as exc:
+                status['collaboration_error'] = type(exc).__name__+': '+str(exc)[-160:]
+        status['collaboration'] = board_status()
         api.save(HOME/'management.json',status)
         print(json.dumps(status))
         return int(bool(status['errors']))
     status = recovery(now,api.SLOT,pending,args.running,read(STATUS))
     status['tracks'] = checks
+    status['collaboration'] = board_status()
     status['diagnostics'] = diagnostics(api.SLOT,api.MEM)
     management = read(HOME/'management.json')
     status['management_errors'] = management.get('errors',{})
