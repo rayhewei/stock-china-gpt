@@ -27,9 +27,10 @@ def refresh():
     today = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
     STORE.mkdir(exist_ok=True,parents=True)
     path = STORE/(today+'.json')
-    if path.exists():
-        return
+    existing = json.loads(path.read_text()) if path.exists() else {}
     codes = {c[2:]:c for c in (ROOT/'StockTicker.txt').read_text(encoding='utf-8-sig').split()}
+    if len(set(existing).intersection(codes.values()))>=.9*len(codes):
+        return
     result = {}
     first = page(1)
     for n in range(1,first['pages']+1):
@@ -39,6 +40,8 @@ def refresh():
                 continue
             if code not in result or result[code]['REPORTDATE']<row['REPORTDATE']:
                 result[code] = row
+    # Preserve already observed values when the universe expands intraday.
+    result.update({k:v for k,v in existing.items() if k[2:] in codes})
     print('Industry coverage',len(result),len(codes))
     if len(result)<.9*len(codes):
         raise RuntimeError('Insufficient industry coverage')

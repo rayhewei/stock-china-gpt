@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pandas as pd
 from industries import STORE,refresh
-from market_data import load_market,HERE
+from market_data import HERE
 from run import stats
 
 OUT = HERE/'out'/'context'
@@ -110,11 +110,19 @@ def main():
         refresh()
     except Exception as error:
         print('Industry data unavailable',type(error).__name__)
-    frames,days = load_market()
-    close = pd.DataFrame({code:d.set_index('date').close.where(d.set_index('date').volume>0)
-                          for code,d in frames.items()},index=days)
+    from fetch import closed_tickers
+    # Keep the 2023 peer fit and a full year of preceding warm-up in memory.
+    codes = closed_tickers(HERE.parent)
+    series = {}
+    for code in codes:
+        d = pd.read_csv(HERE.parent/'StockData'/(code+'.csv'),usecols=['date','close','volume'])
+        d = d[d.date>='2022-01-01'].set_index('date')
+        series[code] = d.close.where(d.volume>0)
+    close = pd.DataFrame(series).sort_index()
+    del series
+    days = close.index.rename(None)
     asof = days[-1]
-    if close.iloc[-1].count()<.95*len(frames):
+    if close.iloc[-1].count()<.95*len(codes):
         raise RuntimeError('Incomplete market close')
     conditions,peers,week,links = market(close)
     OUT.mkdir(exist_ok=True,parents=True)

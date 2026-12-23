@@ -50,6 +50,9 @@ def update(code):
             continue
         row = {"date": day, **{k: str(bar[k]) for k in FIELDS[1:]}}
         op, hi, lo, cl, vol = (float(row[k]) for k in FIELDS[1:])
+        # A zero-volume reference close with no OHLC trading range is not a bar.
+        if op == hi == lo == vol == 0 and 0 < cl < math.inf:
+            continue
         if not (0 < lo <= min(op, cl) <= max(op, cl) <= hi < math.inf and 0 <= vol < math.inf):
             raise ValueError(f"invalid bar {day}")
         if row != rows.get(day):
