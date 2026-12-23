@@ -77,7 +77,8 @@ def replay(state,folder):
     import run,blend
     import pandas as pd
     root = run.HERE.parent
-    codes = (root/'StockTicker.txt').read_text(encoding='utf-8-sig').split()
+    from fetch import closed_tickers
+    codes = closed_tickers(root)
     frames = {c:pd.read_csv(root/'StockData'/(c+'.csv')) for c in codes}
     calendar = pd.Index(sorted(set().union(*(set(d.date) for d in frames.values()))))
     if calendar[-1]!=state['snapshot']['asof'] or sum(d.date.iloc[-1]==calendar[-1] for d in frames.values())<.95*len(codes):

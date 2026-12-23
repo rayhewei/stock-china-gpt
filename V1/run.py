@@ -176,7 +176,8 @@ def main():
     seeds = sorted(map(int,set(reg['active'])|set(reg['shadow'])))
     if MODE=='nightly':
         seeds.append(int(NOW.strftime('%Y%m%d')))
-    codes = (HERE.parent/'StockTicker.txt').read_text(encoding='utf-8-sig').split()
+    from fetch import closed_tickers
+    codes = closed_tickers(HERE.parent)
     frames = {c:pd.read_csv(HERE.parent/'StockData'/(c+'.csv')) for c in codes}
     calendar = pd.Index(sorted(set().union(*(set(d.date) for d in frames.values()))))
     asof = calendar[-1]

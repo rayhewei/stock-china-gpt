@@ -18,7 +18,19 @@ END = (datetime.now(timezone(timedelta(hours=8))) - timedelta(hours=15, minutes=
 API = "https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData"
 
 
+# Sina may include pre-listing NEEQ bars. Start at the later of the
+# exchange launch and Eastmoney RPT_NEEQ_ISSUEINFO_LIST SELECT_LISTING_DATE.
+# Also include new listings that have yet to complete their first session.
+LISTING_STARTS = json.loads(Path(__file__).with_name('listing_starts.json').read_text())
+
+
+def closed_tickers(root, end=END):
+    codes = (root/'StockTicker.txt').read_text(encoding='utf-8-sig').split()
+    return [c for c in codes if LISTING_STARTS.get(c,'')<=end.isoformat()]
+
+
 def update(code):
+    start = date.fromisoformat(LISTING_STARTS[code]) if code in LISTING_STARTS else START
     path = DATA / (code + ".csv")
     rows = {}
     if path.exists():
@@ -34,7 +46,7 @@ def update(code):
     changed = False
     for bar in bars:
         day = bar["day"]
-        if not START <= date.fromisoformat(day) <= END:
+        if not start <= date.fromisoformat(day) <= END:
             continue
         row = {"date": day, **{k: str(bar[k]) for k in FIELDS[1:]}}
         op, hi, lo, cl, vol = (float(row[k]) for k in FIELDS[1:])
@@ -71,9 +83,9 @@ if __name__ == "__main__":
     parser.add_argument("--workers", type=int, default=6)
     parser.add_argument("symbols", nargs="*")
     args = parser.parse_args()
-    codes = list(dict.fromkeys(args.symbols or (ROOT / "StockTicker.txt").read_text(encoding="utf-8-sig").split()))
-    if not codes or any(not re.fullmatch(r"(SH|SZ)\d{6}", c) for c in codes):
-        parser.error("expected SH/SZ plus six digits")
+    codes = list(dict.fromkeys(args.symbols or closed_tickers(ROOT)))
+    if not codes or any(not re.fullmatch(r"(SH|SZ|BJ)\d{6}", c) for c in codes):
+        parser.error("expected SH/SZ/BJ plus six digits")
     DATA.mkdir(exist_ok=True)
     failed = 0
     with ThreadPoolExecutor(args.workers) as pool:

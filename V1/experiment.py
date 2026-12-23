@@ -27,7 +27,8 @@ def measure_many(sources,stress,workers=None,*,report=None):
             validate(expr)
         candidates[f'challenger_{100000000+i}'] = source
     root = run.HERE.parent
-    codes = (root/'StockTicker.txt').read_text(encoding='utf-8-sig').split()
+    from fetch import closed_tickers
+    codes = closed_tickers(root)
     frames = {c:pd.read_csv(root/'StockData'/(c+'.csv')) for c in codes}
     days = pd.Index(sorted(set().union(*(set(d.date) for d in frames.values()))))
     rows = run.evaluate_market(frames,days,candidates=candidates,workers=workers)

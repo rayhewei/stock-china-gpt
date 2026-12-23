@@ -29,7 +29,8 @@ def features(d):
 
 def load_market():
     root = HERE.parent
-    codes = (root/'StockTicker.txt').read_text(encoding='utf-8-sig').split()
+    from fetch import closed_tickers
+    codes = closed_tickers(root)
     frames = {code:pd.read_csv(root/'StockData'/(code+'.csv')) for code in codes}
     calendar = pd.Index(sorted(set().union(*(set(d.date) for d in frames.values()))))
     return frames,calendar
