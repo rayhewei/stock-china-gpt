@@ -87,7 +87,8 @@ class PipelineTests(unittest.TestCase):
                 notify.main(ten)
                 send.assert_called_once()
                 text = json.loads(send.call_args.args[0].data)['text']
-                self.assertIn('10交易日内涨超15%' if ten else '5交易日内涨超10%',text)
+                target = '10个交易日 · 涨幅 >15%' if ten else '5个交易日 · 涨幅 >10%'
+                self.assertEqual(text.splitlines()[0],f'V1 {run.NOW} · {target}')
                 self.assertIn('A breakout 收盘 10，Historical wins 3/3 (100.00%) · 小样本',text)
                 self.assertIn('B breakout 收盘 10，Historical wins 11/12 (91.67%)',text)
                 self.assertIn('E breakout 收盘 10，Historical wins 6/6 (100.00%)',text)

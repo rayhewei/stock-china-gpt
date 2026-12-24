@@ -57,14 +57,17 @@ class TickerNotifications(unittest.TestCase):
         self.assertIn('AAA breakout 收盘 10，Historical wins 6/6', ten)
         self.assertNotIn('种方法同向', ten)
         for message in (five,ten):
-            self.assertIn('回测结果仍需前瞻验证', message)
+            self.assertTrue(message.splitlines()[1].startswith('AAA '))
+            self.assertNotIn('收盘观察', message)
+            self.assertNotIn('历史命中按同一股票', message)
+            self.assertNotIn('回测结果仍需前瞻验证', message)
 
     def test_batches_keep_ticker_intact_and_repeat_heading(self):
         self.report([[self.today,True,str(i),'first',10,3,3] for i in range(30)] +
                     [[self.today,True,'29','second',10,5,5]])
         notify.main()
         a,b = self.messages()
-        self.assertEqual(a.splitlines()[:2], b.splitlines()[:2])
+        self.assertEqual(a.splitlines()[0], b.splitlines()[0])
         self.assertNotIn('29 收盘', a)
         self.assertIn('29 收盘 10，2 种方法同向', b)
         self.assertEqual(b.count('Historical wins'), 2)

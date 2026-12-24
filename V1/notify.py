@@ -91,12 +91,10 @@ def main(ten=False):
     with (out/'alerts.csv').open() as f:
         rows = [r for r in csv.DictReader(f) if r['date']==today and r['alert']=='True']
     # Validate all rows before the first post, including later batches.
+    heading = f"V1 {today} · {horizon}个交易日 · 涨幅 >{threshold}%"
     for batch in list(ticker_batches(rows)):
-        lines = [f"V1 {today} 收盘观察，假设次日开盘买入，信号后第2至{horizon}交易日内涨超{threshold}%的研究信号。",
-                 "历史命中按同一股票、同一方法近365天已完成的预测统计。回测结果仍需前瞻验证，历史命中不代表未来收益。"]
-        lines.extend(batch)
         try:
-            body = dict(text='\n'.join(lines))
+            body = dict(text='\n'.join([heading, *batch]))
             if token:
                 body['channel'] = channel
             req = Request(url,json.dumps(body).encode(),headers)
