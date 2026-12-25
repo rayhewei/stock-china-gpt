@@ -376,9 +376,14 @@ def main():
                 ['git','rev-parse','FETCH_HEAD'],cwd=ROOT,text=True).strip()
         except (OSError,subprocess.SubprocessError):
             print('Registry refresh unavailable, using local registry',flush=True)
-        for script in ['fetch.py','run.py']:
-            subprocess.run([sys.executable,str(HERE/script)],check=True,cwd=ROOT)
-        subprocess.run([sys.executable,str(HERE/'run.py'),'check','--ten'],check=True,cwd=ROOT)
+        subprocess.run([sys.executable,str(HERE/'fetch.py')],check=True,cwd=ROOT)
+        for horizon,flags in ((5,[]),(10,['check','--ten'])):
+            subprocess.run([sys.executable,str(HERE/'run.py'),*flags],check=True,cwd=ROOT)
+            try:
+                import daily_screen
+                daily_screen.capture(HERE,horizon,os.environ.get('V1_RESEARCH_REVISION'))
+            except Exception as exc:
+                print('Dashboard archive unavailable',horizon,type(exc).__name__,str(exc)[:120],flush=True)
         if subprocess.run([sys.executable,str(HERE/'context_study.py')],cwd=ROOT).returncode:
             print('Context study unavailable',flush=True)
         if subprocess.run([sys.executable,str(HERE/'forward.py'),'--early'],cwd=ROOT).returncode:

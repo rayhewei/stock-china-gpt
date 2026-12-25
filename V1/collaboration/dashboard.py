@@ -5,6 +5,7 @@ from urllib.parse import parse_qs,urlsplit
 import json
 import re
 from . import board as b
+from . import daily
 
 HOST,PORT = '127.0.0.1',8765
 
@@ -540,8 +541,9 @@ def render(args):
         body = '<article>No matching records yet.</article>'
     css = (b.HOME/'collaboration'/'board.css').read_text(encoding='utf8')
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>V1 · Research board</title><style>{css}</style></head>
+    <title>V1 · Research board</title><style>{css}</style><script src="/daily.js" defer></script></head>
     <body><header><div><a href="/">StockChinaGPT <i>V1</i></a><span>LOCAL &nbsp; / &nbsp; RESEARCH ONLY</span></div></header>
+    <aside id="daily-screen" aria-label="Daily market screen">{daily.render(b.HOME)}</aside>
     <main><nav><a class="major" href="/">All research <span>{stats.get('posts',0)}</span></a>
     <a class="major{' active' if mode=='brains' else ''}" href="/?view=brains">Agent brains <span>{len(b.ROLES)}</span></a>
     <a class="major{' active' if mode=='portfolio' else ''}" href="/?view=portfolio">Research portfolio</a>
@@ -564,16 +566,25 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get('Host')!=f'{HOST}:{PORT}':
             return self.send_error(403)
         url = urlsplit(self.path)
-        if url.path!='/':
-            return self.send_error(404)
         if len(self.path)>1024:
             return self.send_error(414)
-        html = render({k:v[0] for k,v in parse_qs(url.query).items()}).encode()
+        mime = 'text/html'
+        args = {k:v[0] for k,v in parse_qs(url.query).items()}
+        if url.path=='/daily.js':
+            mime = 'text/javascript'
+            html = (b.HOME/'collaboration'/'daily.js').read_bytes()
+        elif url.path=='/daily':
+            html = daily.render(b.HOME,args.get('day','')).encode()
+        elif url.path=='/':
+            html = render(args).encode()
+        else:
+            return self.send_error(404)
         self.send_response(200)
-        self.send_header('Content-Type','text/html; charset=utf-8')
+        self.send_header('Content-Type',mime+'; charset=utf-8')
+        self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Content-Length',str(len(html)))
         self.send_header('Cache-Control','no-store')
-        self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers()
         self.wfile.write(html)
 

@@ -47,6 +47,14 @@ check 只在本机生成报告。nightly 还会修改模型登记文件 registry
 - 两种条件均要求行情日期为当天、全池至少 95% 代码更新、策略已启用。仅需一种方法符合条件。多种方法同时符合时，Slack 将同一目标下的同一股票合并展示，各方法的命中记录单列。通过仓库密钥 SLACK 对应的 Slack API 令牌和 SLACK_TEAM、SLACK_CHANNEL 指定的工作区及收件人或 Incoming Webhook 提醒。重复手动运行 daily 可能重复发送。check 不发送。
 - 每晚 22:18 以日期为种子生成随机交互特征逻辑回归并回测。每周优先研究合格个股中 Wilson 下限最高的候选。新实验代码仍需独立审查方可发布。每月按股票和方法分别报告近 90 天的表现，不因全市场表现停用方法。个股每天按滚动窗口重新筛选。
 
+## Daily dashboard
+
+The [local dashboard](http://127.0.0.1:8765/?view=supervisor) displays the latest Shanghai close above every view. The panel refreshes every 60 seconds while visible and when you return to the tab. Select a date to keep an earlier close on screen, or select **Latest** to follow new closes. Expand **Methods & historical wins** for the separate records behind each ticker.
+
+Each target counts distinct historically qualified tickers with an active, unpaused method. Qualification uses completed calls issued over the rolling 365 days for that ticker, method and horizon. It requires at least ten calls with precision strictly above 90% or at least three with every call correct. A ticker counts as a Slack signal when a qualified method also fires on that close. A confirmed receipt establishes delivery. Without a local receipt the board shows **Delivery unverified**. Opening or refreshing the board cannot send a Slack message.
+
+The scheduled local research refresh archives the first validated screen for each horizon and close under `V1/state/daily_screen/`. The panel can also read earlier frozen screens and documented receipts from `V1/state/forward/`. A dash indicates missing history, and a count with a plus sign is a lower bound from receipts. On a quiet day the latest view also shows the most recent signals from the preceding 30 archived closes with their original date. Historical results do not establish future precision.
+
 ## 48-role research organization
 
 V1 has 43 research and validation roles and five management roles. Each role uses a separate journal and fresh GPT-6.3 Astra Codex sessions. All roles share the same underlying model. A separate Python watchdog checks persisted results even if LLM access fails. Research decisions use the existing independent reviews and validation rules. The managers cannot edit code, loosen thresholds, authorize trading or send alerts.
