@@ -59,9 +59,12 @@ def _claim(root,day,check):
     """Reserve one scarce call before releasing the database for inference."""
     now = time.time()
     key = check['method']
+    queue = memory.review_queue(root,day)
+    if not queue['available']:
+        return
     with memory.connect(root) as db:
         db.execute('BEGIN IMMEDIATE')
-        if (memory.paused(root,now,db) or memory.used(db,now)>=memory.DAILY_LIMIT or
+        if (memory.paused(root,now,db) or memory.used(db,now)+queue['reserved']>=memory.DAILY_LIMIT or
                 db.execute('SELECT 1 FROM miss_cases WHERE expires>?',(now,)).fetchone() or
                 db.execute('SELECT 1 FROM sessions WHERE expires>?',(now,)).fetchone()):
             return

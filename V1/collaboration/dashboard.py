@@ -71,6 +71,8 @@ def workflow_view(db):
     def leads(team):
         return esc((team['analyst']+' → '+team['designer']).replace('_',' ').title())
     parts = ['<article><small>Current discussion leads</small><h2>'+leads(state['current'])+'</h2>'
+             f"<p>{len(state['active_trials'])} of {state['capacity']} trial slots in use. "
+             "Retained teams must repeat their comparison in two follow-up discussions.</p>"
              '<p>One proposal per close. Two trial discussions alternate with two control discussions. '
              'The trial must produce two distinct completed replays with at least 100 calls across 20 dates '
              'for each target. With more usable replays, it must preserve average precision and coverage '
@@ -82,11 +84,13 @@ def workflow_view(db):
         body = [f"<article><small>{esc(r['start'])} · {esc(r['state'].upper())}</small>",
                 '<h2>'+leads(plan)+'</h2>',esc(plan['problem']),'<h3>Assignment</h3>',esc(plan['mission']),
                 '<h3>Chief supervisor</h3>',esc(r['reason'])]
-        for item in r['rounds']:
+        for item in r['rounds']+r.get('followup',[]):
             outcome = item.get('outcome',{})
             body.append('<p>'+esc(item['day']+' · '+item['arm']+' · '+outcome.get('state','in progress'))+'</p>')
             for h,row in outcome.get('scores',{}).items():
                 body.append(f"<p>{esc(h)} sessions · {row['calls']} calls · {pct(row['precision'])} precision · {pct(row['coverage'])} coverage</p>")
+        if r.get('followup_decision'):
+            body.append('<p>Follow-up decision · '+esc(r['followup_decision'])+'</p>')
         if 'post' in r:
             body.append(f"""<footer><a href="/?channel={esc(plan['channel'])}">#{esc(plan['channel'])} →</a></footer>""")
         parts.append(''.join(body)+'</article>')
@@ -101,6 +105,59 @@ def workflow_view(db):
         parts.append(f"<article><small>{esc(item['day'])} · {esc(item['state'])}</small><p>{esc(item['request'])}</p></article>")
     if not state['engineering']:
         parts.append('<p>No requests recorded yet.</p>')
+    return ''.join(parts)
+
+
+def supervisor_view():
+    import oversight
+    home = b.HOME/'state'/'supervisor'
+    data = oversight.read(home/'oversight.json')
+    if not data:
+        return '<article>Waiting for the first supervisor review.</article>'
+    budget = data['budget']
+    reviews = budget.get('reviews',{})
+    parts = [f"""<article><small>Close {esc(data['asof'])} · Reviewed {esc(data['time'])}</small>
+        <h2>Research capacity</h2>
+        <p>{_num(budget.get('served'))} of {_num(budget.get('roles'))} roles have recorded a turn for this close.
+        Daily autonomous calls used on {esc(budget.get('date','—'))} · {_num(budget.get('used'))} of {_num(budget.get('limit'))}.
+        A full rotation usually needs {_num(budget.get('typical_rotation'))} calls.</p>
+        <p>{_num(reviews.get('reserved'))} review calls needed · {_num(budget.get('new_turns'))} new two-call turns fit today.
+        Unserved roles retain priority when capacity returns.</p>
+        <p>Research only. Workload and historical scores do not establish forward precision or authorize alerts.</p></article>"""]
+    if data['issues']:
+        parts.append('<article><h2>Open issues and owners</h2>'+_table(['Issue','Owner','Next action'],
+            [(_label(r['key']),_label(r['owner']),r['action']) for r in data['issues']])+'</article>')
+    parts.append('<article><h2>Review queue</h2>')
+    parts.append(_table(['Miss review calls','ML requests waiting','ML results ready','ML results reviewed'],
+                        [[_num(reviews.get(k)) for k in ('miss_calls','queued','ready','reviewed')]]))
+    if reviews.get('items'):
+        parts.append(_table(['Close','Ticker','Sessions','Model','Researcher','Review state'],
+            [(r['asof'],r['code'],r['horizon'],r['family']+' v'+str(r['variant']),_label(r['role']),_label(r['state']))
+             for r in reviews['items'][:24]]))
+    parts.append('</article>')
+    panels = data['panels']
+    worker = data['worker']
+    parts.append(f"""<article><small>Worker · {esc(worker['state'])} · {esc(str(worker.get('last_update') or '—'))}</small>
+                    <h2>ML ledger · {esc(panels['state'])}</h2>""")
+    if panels['targets']:
+        parts.append(_table(['Sessions','Tickers evaluated','Requested','Completed','Waiting','Failed panels'],
+            [(h,f"{r['processed']:,} / {r['total']:,}",r['requested'],r['completed'],r['pending'],r['failed'])
+             for h,r in panels['targets'].items()]))
+    parts.append('<p><a href="/?view=ticker_ml">Inspect per-ticker evidence →</a></p></article>')
+    if data['cases']:
+        parts.append('<article><h2>Research assignments</h2>'+_table(
+            ['Ticker','Sessions','Accountable director','Specialists','Separate methods'],
+            [(r['code'],r['horizon'],_label(r['owner']),', '.join(map(_label,r['specialists'])),
+              ', '.join(m['method']+(' v'+str(m['variant']) if m.get('variant') is not None else '')
+                       for m in r['methods'])) for r in data['cases']])+'</article>')
+    engineering = oversight.read(home/'engineering'/'summary.json')
+    if engineering:
+        parts.append('<article><h2>Engineering checks</h2><p>Independent controls and replays are required before activation. '
+                     'These checks have no trading or alert authority.</p>'+_table(
+                     ['Request','Monitor','State','Evidence'],
+                     [(r['post'],_label(r.get('policy')),_label(r['state']),r.get('reason','—'))
+                      for r in engineering.get('tickets',[])])+'</article>')
+    parts.append('<article><a href="/?view=workflows">Team trials and rollback decisions →</a></article>')
     return ''.join(parts)
 
 
@@ -358,13 +415,16 @@ def render(args):
     if mode=='brains':
         title = 'Agent brains'
         body = brain_view()
+    elif mode=='supervisor':
+        title = 'Supervisor'
+        body = supervisor_view()
     elif mode=='ticker_ml':
         title = 'Ticker-specific ML'
         body = ticker_ml_view()
     elif mode=='portfolio':
         title = 'Research portfolio'
         body = portfolio_view()
-    if mode not in ('brains','portfolio','ticker_ml') or b.DB.exists():
+    if mode not in ('brains','portfolio','ticker_ml','supervisor') or b.DB.exists():
         with b.connect() as db:
             counts = dict(db.execute('SELECT channel,count(*) FROM posts GROUP BY channel'))
             labs = [r[0] for r in db.execute("SELECT DISTINCT channel FROM posts WHERE channel LIKE 'lab-%' ORDER BY id DESC LIMIT 8")]
@@ -375,7 +435,7 @@ def render(args):
                 title = 'Experiment queue'
                 tasks = db.execute('SELECT * FROM tasks ORDER BY id DESC LIMIT 40')
                 body = ''.join(experiment(t) for t in tasks)
-            elif mode not in ('brains','portfolio','ticker_ml'):
+            elif mode not in ('brains','portfolio','ticker_ml','supervisor'):
                 title = 'Discussion' if tid else ('Search results' if q else channel.replace('-',' ').capitalize() or 'Research feed')
                 rows = b.thread(db,int(tid)) if tid else b.search(db,q,channel)
                 body = ''.join(message(p) for p in rows)
@@ -393,6 +453,7 @@ def render(args):
     <a class="major{' active' if mode=='brains' else ''}" href="/?view=brains">Agent brains <span>{len(b.ROLES)}</span></a>
     <a class="major{' active' if mode=='portfolio' else ''}" href="/?view=portfolio">Research portfolio</a>
     <a class="major{' active' if mode=='ticker_ml' else ''}" href="/?view=ticker_ml">Ticker-specific ML</a>
+    <a class="major{' active' if mode=='supervisor' else ''}" href="/?view=supervisor">Supervisor</a>
     <a class="major" href="/?view=experiments">Experiments <span>{sum(stats.get('experiments',dict()).values())}</span></a>
     <a class="major" href="/?view=workflows">Supervisor trials</a>
     <h4>Channels</h4>{nav}</nav><section>

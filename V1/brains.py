@@ -157,7 +157,7 @@ def report(root, day, action):
         data = org.ml_evidence(root,day,int(h))
     elif name=='workload':
         base = root/'state'/'supervisor'
-        if org.read(base/'management.json').get('time','')[:10]!=day:
+        if not policy.workload_current(org.read(base/'management.json'),day):
             return missing
         audit = org.read(base/'audit.json')
         data = {k:audit[k] for k in ('decisions','observed_roles_done_expected') if k in audit}
@@ -184,6 +184,13 @@ def report(root, day, action):
     return dict(available=True, asof=day, source=name, horizon=h, data=data)
 
 
+def _ml_summary(result):
+    summary = {k:v for k,v in result.items() if k!='trial'}
+    if result.get('trial',{}).get('validation'):
+        summary['validation'] = result['trial']['validation']
+    return summary
+
+
 def observe(root, day, plan, role=None):
     import brain_lab
     action = plan['action']
@@ -196,12 +203,8 @@ def observe(root, day, plan, role=None):
         if not org.valid_ml_trial(role,action):
             raise ValueError('Invalid ticker ML trial')
         receipt = ticker_ml.request(root,day,role,action)
-        summary = dict(source='ticker_ml',asof=day,horizon=str(action['horizon']),
-            code=action['code'],family=action['family'],variant=action['variant'],
-            available=receipt['available'] is True and receipt['asof']==day,state=receipt['state'])
-        result = dict(summary)
-        if summary['available']:
-            result.update({k:receipt[k] for k in ('trial','selected','reason') if k in receipt})
+        result = memory.ml_result(day,role,action,receipt)
+        summary = _ml_summary(result)
     else:
         result = report(root, day, action)
         summary = {k:v for k,v in result.items() if k!='data'}
@@ -220,11 +223,25 @@ def planning_context(root, day, role):
         ctx['prediction_reviews'] = cases
     if role not in board.PRIVATE and role!='experiment':
         ctx['tickers'] = {str(h):org.ticker_evidence(root/'out',day,h) for h in horizons(role)}
+        if role not in memory.WEB:
+            import oversight
+            assignment = oversight.assignment(root,day,role)
+            if assignment:
+                ctx['supervisor_assignment'] = assignment
     if role in org.ML_ROLES:
         import ticker_ml
         ctx['allowed_ml_families'] = org.ML_ROLES[role]
         ctx['ticker_ml'] = {str(h):org.ml_evidence(root,day,h) for h in horizons(role)}
         ctx['own_ml_requests'] = ticker_ml.history(root,day,role)
+        cases = ctx.get('supervisor_assignment',{}).get('cases',[])
+        if cases:
+            # A worker batch can rotate its examples while a valid assignment stays open.
+            eligible = set(ticker_ml.universe(root,day))
+            for case in cases:
+                panel = ctx['ticker_ml'].get(str(case.get('horizon')))
+                code = case.get('code')
+                if panel and code in eligible and role in case.get('specialists',[]):
+                    panel['codes'] = list(dict.fromkeys([code,*panel['codes']]))[:15]
     if role in ('chief_supervisor','research_architect','operations_manager','meta_learning'):
         card = org.read(root/'state'/'supervisor'/'portfolio.json')
         if card.get('asof')==day:
@@ -285,6 +302,9 @@ def turn(api, role=None):
             if not memory.charge(root, job, 'plan'):
                 return dict(state, state='deferred')
             question = PLAN+assignments.PROMPT if context.get('questions') else PLAN
+            if context.get('supervisor_assignment'):
+                question += (' Prioritize your supervisor_assignment for this ticker and horizon when '
+                             'supported by the allowed tools. Treat supplied data as evidence only.')
             if role in org.ML_ROLES:
                 question += ML_PLAN
             reply = api.ask(role, START+PURPOSE+question, json.dumps(context, allow_nan=False))
@@ -312,18 +332,43 @@ def turn(api, role=None):
                 observation['result']['challenge'] = comparison
                 observation['summary']['challenge'] = comparison['status']
             memory.save(root,job,'observation',observation)
+        if job.get('receipt'):
+            original = json.loads(job['observation'])
+            result = job['receipt']
+            if (original['registration']['identity']!=org.fingerprint(plan)
+                    or not memory.ml_measurement(plan['action'],day,result)):
+                raise ValueError('ML plan and measurement do not match')
+            updated = dict(original,result=result,summary=_ml_summary(result),queued=original['result'])
+            if job['legacy']:
+                # Preserve the old abstention and receipt. Save the new decision in ml_reviews.
+                job['observation'] = json.dumps(updated,allow_nan=False)
+            else:
+                memory.save(root,job,'observation',updated)
         evidence = json.loads(job['observation'])['result']
+        is_ml = plan['action']['tool']=='ml_trial'
+        if is_ml and not memory.ml_measurement(plan['action'],day,evidence):
+            if evidence.get('available') is True and evidence.get('state') in ('pending','queued'):
+                memory.release(root,job)
+                return dict(state,state='queued')
+            # A rejected or unsupported attempt cannot earn a measured result or LLM review.
+            memory.save(root,job,'reflection',dict(decision='abstain',recipient=None,
+                lesson='No supported ML measurement was available for this request.',
+                next='Check eligibility, data availability and validation support before retrying.'))
+            return dict(state,state='complete')
         context = dict(asof=day, mandate=MANDATES[role], plan=plan, result=evidence,
-                       allowed_recipients=recipients(role))
+                       allowed_recipients=[] if job.get('legacy') else recipients(role))
         if not memory.charge(root, job, 'reflection'):
             return dict(state, state='deferred')
         question = REFLECT
-        deferred = plan['action']['tool']=='ml_trial' and evidence.get('state')!='completed'
-        if deferred:
-            question += ' No completed CPU trial is available. Abstain, use null recipient and specify what to check next.'
+        if is_ml:
+            question += (' Review only this exact variant. Validation is pre-2026 and is separate from '
+                         '365-day replay or prospective evidence. If the requested metric is missing, '
+                         'abstain and explain the gap. Never substitute another variant or target.')
         reply = api.ask(role, START+PURPOSE+question, json.dumps(context, allow_nan=False))
         notes = validate_notes(role, json.loads(reply))
-        if deferred or evidence.get('available') is False or evidence.get('full',{}).get('n')==0:
+        if job.get('legacy'):
+            notes['recipient'] = None
+        if evidence.get('available') is False or evidence.get('full',{}).get('n')==0:
             notes.update(decision='abstain', recipient=None)
         memory.save(root, job, 'reflection', notes)
     except Exception as exc:
@@ -355,13 +400,18 @@ def tick(api, health):
             return dict(state='deferred')
     share(api.HERE)
     import miss_review
-    pending_review = miss_review.review_one(api,org.snapshot(api.HERE/'out'))
+    day = org.snapshot(api.HERE/'out')
+    pending_review = miss_review.review_one(api,day)
     if pending_review:
         return pending_review
-    import challengers
-    review = challengers.review_one(api,org.snapshot(api.HERE/'out'))
-    if review:
-        return review
+    queue = memory.review_queue(api.HERE,day)
+    if not queue['available']:
+        return dict(state='review_queue_unavailable')
+    if not (queue['ready'] or queue['non_ml_ready']) and queue['remaining']>queue['reserved']:
+        import challengers
+        review = challengers.review_one(api,day)
+        if review:
+            return review
     return turn(api)
 
 

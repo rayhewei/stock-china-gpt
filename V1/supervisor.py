@@ -7,6 +7,7 @@ import subprocess
 from collections import Counter
 import agents as api
 import organization
+import oversight
 
 HOME = api.HERE/'state'/'supervisor'
 STATUS = HOME/'health.json'
@@ -26,7 +27,7 @@ TASKS = {
     'organization_architect': 'Review division of labor. Choose two different specialties for the director and gap analyst. Replace redundant specialties. Propose a missing role and justify any retirement. Add "director" and "gap_analyst" to JSON using only '+str(SPECIALTIES),
     'resource_manager': 'Allocate CPU workers, parallel LLM calls and one nightly GPU challenger based on evidence. Add integer "workers" (1-4), integer "parallel" (1-2), and "gpu" from '+str(GPU),
     'operations_manager': 'Diagnose gaps in workload completion. Check ticker_ml CPU requests against completed experiments for each horizon. Recommend recovery and prioritize a track. Add "priority" from '+str(tuple(TRACKS)),
-    'chief_supervisor': 'Prioritize >90% prospective precision for individual ticker-method pairs. Ask which tickers show repeatability and whether agreement helps on unseen calls. Assign a falsifiable test to the next director. Check sample sizes, coverage, uncertainty and audit findings. Add "focus" from '+str(SPECIALTIES)
+    'chief_supervisor': 'Prioritize >90% prospective precision for individual ticker-method pairs. Assess repeatability and agreement on unseen calls. Include "test" with a falsifiable same-ticker experiment. Resolve an operational issue from oversight or explain why the current allocations suffice. Add "focus" from '+str(SPECIALTIES)
 }
 
 
@@ -126,6 +127,8 @@ def validate(role,obj):
     if role=='organization_architect' and obj['director']==obj['gap_analyst']:
         raise ValueError('duplicate specialties')
     valid = {k:obj[k] for k in ['brief',*fields]}
+    if role=='chief_supervisor' and isinstance(obj.get('test'),str) and 8<=len(obj['test'].strip())<=600:
+        valid['test'] = obj['test'].strip()
     if role=='chief_supervisor' and 'leads' in obj:
         from collaboration.improvement import ELIGIBLE
         leads = obj['leads']
@@ -148,7 +151,7 @@ def periods(now,failed):
     from portfolio import DUTIES
     day = now.date().isoformat()
     hour = now.strftime('%Y-%m-%d-%H')
-    roster = '-'+organization.fingerprint([organization.TEAMS,DUTIES,api.OBJECTIVE])[:10]
+    roster = '-'+organization.fingerprint([organization.TEAMS,DUTIES,api.OBJECTIVE,TASKS])[:10]
     return dict(performance_auditor=day+('-close' if now.hour>=16 else ''),
                 organization_architect=now.strftime('%G-W%V')+roster,
                 resource_manager=day,operations_manager=(hour if failed else day)+roster,
@@ -189,6 +192,25 @@ def retry_available(row,chief):
     # One recovery probe after a later successful call proves connectivity returned.
     return (attempts==4 and 'timed out' in row.get('error','') and 'result' in chief
             and chief.get('time','')>row.get('time',''))
+
+
+def operational_review(now,status,report,audit):
+    """Reconcile evidence even when models are offline or their daily budget is spent."""
+    details = oversight.refresh(api.HERE,now,report,audit,oversight.read(HOME/'workflows.json'))
+    status['oversight'] = dict(asof=details['asof'],issues=[i['key'] for i in details['issues']],
+                              cases=len(details['cases']),worker=details['worker']['state'])
+    return details
+
+
+def schedule_review(now,pending,details):
+    schedule = periods(now,bool(pending))
+    # Escalate a structural problem at most once per day, alongside the weekly check.
+    # A single backlog cannot trigger fresh model calls on every watchdog tick.
+    serious = any(i['key'] in ('ml_worker','unreviewed_results','overdue_handoffs','journal_unavailable')
+                  for i in details.get('issues',[]))
+    if serious:
+        schedule['organization_architect'] += '-incident-'+now.date().isoformat()
+    return schedule
 
 
 def manage(now,status):
@@ -235,7 +257,9 @@ def manage(now,status):
         evidence['exploratory_pair_support'] = neural
     evidence['organization'] = organization.TEAMS
     evidence['last_dispatch'] = read(HOME/'dispatch'/'latest.json')
+    details,report = {},{}
     if evidence['close'].get('asof'):
+        status['asof'] = evidence['close']['asof']
         try:
             import portfolio
             report = portfolio.build(api.HERE,now)
@@ -244,6 +268,14 @@ def manage(now,status):
                 forward_ready=report['forward']['ready'],assignments=report['assignments']['counts'])
         except Exception as exc:
             status['portfolio_error'] = type(exc).__name__+': '+str(exc)[-160:]
+        try:
+            details = operational_review(now,status,report,evidence['performance'])
+            evidence['oversight'] = oversight.brief(details)
+            monitors = oversight.read(HOME/'engineering'/'summary.json')
+            if monitors.get('asof')==status['asof']:
+                evidence['engineering'] = {k:monitors.get(k) for k in ('active','manual_review','waiting','reverted')}
+        except Exception as exc:
+            status['oversight_error'] = type(exc).__name__+': '+str(exc)[-160:]
     evidence['workflow_review'] = read(HOME/'workflows.json')
     evidence['collaboration'] = board_status()
     if evidence['close'].get('asof'):
@@ -268,7 +300,7 @@ def manage(now,status):
             and read(proof).get('complete') and read(proof).get('model')==api.MODEL):
         retry = 0
         api.save(cooldown,dict(retry_after=0))
-    schedule = periods(now,bool(status['pending']))
+    schedule = schedule_review(now,status['pending'],details)
     chief = read(folder/(schedule['chief_supervisor']+'-chief_supervisor.json'))
     issued = {}
     for role,period in schedule.items():
@@ -282,14 +314,19 @@ def manage(now,status):
             row.update(model=api.MODEL,attempts=row.get('attempts',0)+1,time=now.isoformat())
             api.save(path,row)
             try:
-                task = TASKS[role]+'. Return only JSON with "brief" (under 65 words) and requested fields.'
+                task = TASKS[role]+'. Return only JSON with "brief" (under 95 words) and requested fields.'
                 task += (' Check the current roster and dated portfolio. Never propose an existing role as new. '
                          'Zero eligible observations require data readiness work before testing. '
                          'Do not infer accuracy from throughput or from an absence of settled forecasts.')
                 if role in ('organization_architect','chief_supervisor'):
-                    task += (' Proactively identify missing collaboration infrastructure beyond existing routing. '
+                    task += (' Use oversight issues, waiting roles, call reserves and individual cases. '
+                             'Assess whether to reassign work, recover an interrupted study, or retire a failing collaboration. '
+                             'Compare the last change with its control. Preserve horizon ownership and independent reviews. '
+                             'Proactively identify missing collaboration infrastructure beyond existing routing. '
                              'If needed include engineering as a concise implementation request with an acceptance test. '
-                             'Avoid repeating the existing backlog.')
+                             'For a new bounded monitor, use exactly "Research monitor <policy> for <target> sessions" '
+                             'where policy is dependency, agreement, capture, reviews or censoring, target is 5, 10 or both. '
+                             'Unsupported changes stay in manual review. Avoid repeating active checks and the backlog.')
                 if role=='chief_supervisor':
                     task += (' Check unresolved prediction reviews. Assign falsifiable same-ticker tests '
                              'from the recorded lessons. Keep historical cases separate from live misses.')
@@ -316,7 +353,7 @@ def manage(now,status):
         else:
             errors[role] = row.get('error','interrupted')
     answers = evidence['management']
-    structure(HOME,periods(now,False)['organization_architect'],answers)
+    structure(HOME,schedule['organization_architect'],answers)
     plan = dict(time=now.isoformat(),model=api.MODEL,objective=api.OBJECTIVE,accepted={},issued=issued)
     for role in TASKS:
         reply = answers.get(role,{})
@@ -335,6 +372,8 @@ def manage(now,status):
                 if key in previous:
                     plan[key] = previous[key]
     plan['degraded'] = list(errors)
+    if details:
+        plan['coordination'] = status['oversight']
     api.save(HOME/'roster.json',dict(model=api.MODEL,teams={k:v.split() for k,v in organization.TEAMS.items()}))
     api.save(PLAN,plan)
     api.save(HOME/'audit.json',evidence['performance'])
@@ -360,15 +399,44 @@ def board_status():
         return dict(error=type(exc).__name__)
 
 
+def engineering(day,status):
+    """Run reviewed diagnostic policies separately from LLM proposal generation."""
+    import engineering_trials
+    summary = engineering_trials.tick(api.HERE,day)
+    status['engineering'] = {key:summary.get(key) for key in ('asof','active','manual_review','waiting','reverted')}
+    from collaboration import board,improvement
+    if board.DB.is_file():
+        with board.connect() as db:
+            data = improvement.summary(db)
+            data['relays'] = improvement.relays(db,day)
+        api.save(HOME/'workflows.json',data)
+
+
+def reconcile(now):
+    """Refresh operations without requesting an LLM turn or launching any jobs."""
+    import portfolio
+    report = portfolio.build(api.HERE,now)
+    status = dict(asof=report['asof'],time=now.isoformat())
+    engineering(report['asof'],status)
+    operational_review(now,status,report,audit(api.SLOT,api.MEM))
+    api.save(HOME/'roster.json',dict(model=api.MODEL,teams={k:v.split() for k,v in organization.TEAMS.items()}))
+    print(json.dumps(status,ensure_ascii=False))
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--running',action='store_true')
     parser.add_argument('--manage',action='store_true')
+    parser.add_argument('--reconcile',action='store_true')
+    parser.add_argument('--ml-ready',action='store_true')
     args = parser.parse_args()
     HOME.mkdir(parents=True,exist_ok=True)
     import dispatch
     args.running = args.running or dispatch.busy(api.HERE)
     now = dt.datetime.now(api.SHANGHAI)
+    if args.reconcile:
+        return reconcile(now)
     checks = inspect(api.SLOT,api.MEM)
     pending = [k for k,v in checks.items() if v['missing']]
     if args.manage:
@@ -382,6 +450,10 @@ def main():
             status['workflow_trial'] = state.get('active')
         except Exception as exc:
             status['workflow_error'] = type(exc).__name__+': '+str(exc)[-200:]
+        try:
+            engineering(organization.snapshot(api.HERE/'out'),status)
+        except Exception as exc:
+            status['engineering_error'] = type(exc).__name__+': '+str(exc)[-160:]
         if not args.running and not status['errors']:
             try:
                 from collaboration import discussion
@@ -401,9 +473,11 @@ def main():
     status['tracks'] = checks
     status['collaboration'] = board_status()
     status['diagnostics'] = diagnostics(api.SLOT,api.MEM)
+    status['ml_worker'] = oversight.worker_health(api.HERE,now,args.ml_ready,
+                                                oversight.read(STATUS).get('ml_worker',{}))
     management = read(HOME/'management.json')
     status['management_errors'] = management.get('errors',{})
-    for key in ('workflow_error','collaboration_error','portfolio_error'):
+    for key in ('workflow_error','collaboration_error','portfolio_error','oversight_error','engineering_error'):
         if key in management:
             status['management_errors'][key] = management[key]
     if not management or now-dt.datetime.fromisoformat(management['time'])>dt.timedelta(hours=1):

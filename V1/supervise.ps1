@@ -26,8 +26,20 @@ if ($Manage) {
     }
     exit $code
 }
+$ml = 'StockChinaGPT-V1-TickerML'
+$task = Get-ScheduledTask -TaskName $ml -ErrorAction SilentlyContinue
+if ($task -and $task.State -eq 'Ready') { $flags += '--ml-ready' }
 & $python -u supervisor.py @flags *> (Join-Path $folder 'watchdog.log')
 $code = $LASTEXITCODE
+if ($code -in 0,1,10 -and $task -and $task.State -eq 'Ready') {
+    $health = Get-Content -LiteralPath (Join-Path $folder 'health.json') -Raw | ConvertFrom-Json
+    $age = (Get-Date) - [datetime]$health.time
+    if ($health.ml_worker.restart -and $age.TotalSeconds -ge 0 -and $age.TotalSeconds -lt 120 -and
+        !(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'state\ticker_ml\PAUSE')) -and
+        (Get-ScheduledTask -TaskName $ml).State -eq 'Ready') {
+        Start-ScheduledTask -TaskName $ml
+    }
+}
 if ($code -eq 10 -and (Get-ScheduledTask -TaskName $research).State -eq 'Ready') {
     Start-ScheduledTask -TaskName $research
     exit 0

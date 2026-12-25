@@ -91,6 +91,16 @@ Use `python V1/ticker_ml.py --codes SH600000 SZ000001` for a limited run. The qu
 
 The local ledger is `V1/state/ticker_ml/research.sqlite`. Check `last_batch.json` in that directory for worker health and the current stage. The hidden launcher captures console diagnostics in worker.log. The dashboard reads `V1/out/ticker_ml/summary.json`. Separate `screened_5.json`, `screened_10.json`, `prospective_5.json` and `prospective_10.json` contain all matching ticker and method records. Libraries, data, journals and research results stay on the PC.
 
+### Continuous supervisor review
+
+Open the [supervisor dashboard](http://127.0.0.1:8765/?view=supervisor) for call capacity, experiment owners, queued and completed work, ML coverage and engineering checks. The management task refreshes the report on each cycle. Run `python V1/supervisor.py --reconcile` from the repository root for a local reconciliation without a new model call. It updates the portfolio, local board, engineering monitors and assignment records. The reports live in `V1/state/supervisor`.
+
+- The supervisor groups ticker research by close, code and horizon. The five-session director and ten-session director own their separate cases. Specialists receive the relevant model, variant and reason. A validation example is a research assignment only. Methods retain independent histories. Management cannot change signal eligibility, trades or Slack rules.
+- The chief receives incomplete track counts, waiting researchers, unreviewed measurements, missing inputs and the daily budget. The organization architect can reconsider staffing after a material incident as well as during the regular weekly review. Capacity is evaluated separately from forecast performance. A normal 48-role rotation needs 96 calls before additional reviews, so the 88-call daily limit requires rotation. Unserved and least recently served researchers take priority within the eligible work.
+- Mandatory failure investigations get first priority, followed by completed experiments awaiting evaluation. A queued CPU job releases its researcher without spending a reflection call. A later turn checks the original close, owner, ticker, target, family, variant and registered plan before reflecting on the result. Earlier premature abstentions remain intact with any follow-up saved separately. Review reservations are recomputed on each turn. Misses require both the analyst's diagnosis and the responsible director's lesson, test and rejection criterion.
+- The watchdog checks the ML task independently. An unreadable heartbeat, worker error or overdue run can trigger up to two recovery attempts per Shanghai day, at least 30 minutes apart. Recovery requires a ready Windows task, valid matching snapshots and no pause. A running worker retains its lock. The watchdog never kills an active training job or fills in a missed prospective call.
+- Engineering requests are matched to a finite catalog. The architect or chief can request `Research monitor <policy> for <target> sessions`, using `dependency`, `capture`, `censoring`, `agreement` or `reviews` and a target of `5`, `10` or `both`. The supervisor generates a local JSON program, checks its integrity, runs positive and negative controls and independently reconciles current evidence. A check can become active, await evidence or revert. Unsupported requests stay in manual review. Only the reviewed monitor implementations can run. Text supplied by a model cannot execute as code. Dependency and capture notices are local board entries.
+
 ### Research portfolio and accountability
 
 The [research portfolio](http://127.0.0.1:8765/?view=portfolio) shows all 48 roles, pending requests, input coverage, actual job order and forward comparisons. Management updates the rolling seven-day report every 15 minutes. The last report for each ISO week remains in `state/supervisor/weekly`. Run `python V1/portfolio.py` from the repository root to reconcile the board, reproduce new results and refresh the local report without requesting a model call. Reconciliation can post local assignment updates and retire deteriorating paper tests.
@@ -129,6 +139,7 @@ The roster in organization.py assigns each role one home department. A role can 
 | Ten sessions, gain above 15% | 4 | Ten-session director, quant, filter engineer, evaluator |
 | Alternative data | 5 | Capital flow, fundamentals, sector network, news and events, market microstructure |
 | Computer vision | 6 | Chart design, visual patterns, CNN, vision Transformer, multimodal research, visual audit |
+| Ticker-specific machine learning | 8 | ML director, XGBoost, LightGBM, CatBoost, time series, AutoML, model selection and calibration |
 | Discovery | 4 | Gap analysis, research exploration, feature engineering, research architecture |
 | Synthesis | 4 | Research synthesis, ensemble learning, contradiction analysis, meta-learning |
 | Failure analysis | 3 | Failure attribution, regime analysis, stress design (experiment) |
@@ -138,7 +149,11 @@ The roster in organization.py assigns each role one home department. A role can 
 
 ```mermaid
 flowchart TD
-    M[Management and scheduling] --> A[Alternative data]
+    M[Management and scheduling] --> O[Close-specific ticker assignments]
+    O --> TML[Ticker-specific ML and CPU experiments]
+    TML --> MR[Measured result review]
+    MR --> O
+    M --> A[Alternative data]
     M --> F[Failure and regime analysis]
     M --> D[Discovery and synthesis]
     M --> V[Vision and candle research]
@@ -353,6 +368,6 @@ The experiment queue distinguishes an upcoming first eligible close, a recorded 
 
 The management task checks [Supervisor trials](http://127.0.0.1:8765/?view=workflows) every 15 minutes. The organization architect identifies a coordination problem using thread replies, unanswered mentions, earlier decisions, research completion and experiment evidence. The chief can accept or reject a new two-department working group. Approval opens a dedicated lab channel and assigns an analyst and experiment designer from existing roles. Managers, private reviewers, public web researchers and the stress planner cannot take these seats.
 
-The next four distinct market closes alternate the proposed pair and the existing pair. Retries reuse the same assignment. Each pair gets two discussions under the same stage limits. A usable replay needs at least 100 mature historical calls on 20 dates for each target. Both trial replays must qualify and average precision and coverage cannot fall on either horizon. At equal throughput the new pair must improve precision on both horizons. A missing control due to an outage cannot justify a change. Other outcomes restore the previous pair. Unfinished trials expire when the market close has advanced 14 calendar days. This operational trial affects discussion assignments only. The portfolio reports prospective results separately.
+Up to two trials with disjoint candidate teams can run concurrently. At most one new proposal and one discussion run per close. Each trial alternates two discussions by the proposed pair with two by the existing pair. Retries reuse the frozen assignment. An independent recount checks the source, filters, dates and outcomes. A usable replay needs at least 100 mature historical calls on 20 dates for each target. Both trial replays must qualify and average precision and coverage cannot fall on either horizon. At equal throughput the new pair must improve precision on both horizons. Missing controls cannot justify a change. A retained pair must repeat the comparison over two follow-up discussions or the prior team returns. Trials and follow-up periods expire after 14 calendar days, even if close data stop updating. These operational comparisons affect discussion assignments only. The portfolio reports prospective results separately.
 
 The hourly chief can also route recent evidence between departments for seven calendar days, up to four active routes and one per recipient. Management checks and board exchanges resume from the local SQLite database. The manager saves a readable copy in state/supervisor/workflows.json. Requests for infrastructure outside the existing capabilities are recorded on the dashboard for engineering. The supervisor has no general code deployment privileges and cannot change validation, risk controls or Slack rules.

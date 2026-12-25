@@ -82,8 +82,10 @@ def _journals(root,since,day,roles):
     if not (memory.home(root)/'research.db').is_file():
         return
     with memory.connect(root) as db:
-        records = db.execute("""SELECT * FROM sessions WHERE asof<=?
+        records = db.execute("""SELECT * FROM reviewed_sessions WHERE asof<=?
                                ORDER BY asof,rowid""",(day,)).fetchall()
+    available = {(item['role'],item['asof']) for item in memory.review_queue(root,day)['items']
+                 if item['state']=='ready'}
     seen = set()
     for r in records:
         role = r['role']
@@ -103,6 +105,15 @@ def _journals(root,since,day,roles):
         row['plans'] += 1
         if plan['action']['tool']=='ml_trial' and obs.get('summary',{}).get('available') is True:
             row['ml_requests'] += 1
+            reviewed = memory.ml_measurement(plan['action'],r['asof'],obs.get('result',{}))
+            if reviewed or (role,r['asof']) in available:
+                # The worker's validation receipt is a measurement. It is neither a
+                # reproduced hypothesis nor a prospective win.
+                row['measured'] += 1
+                row['ml_measured'] += 1
+                row['ml_reviewed'] += int(reviewed and bool(notes))
+            if obs.get('result',{}).get('state') in ('queued','pending'):
+                continue
         row['closed'] += int(bool(notes))
         row['novel'] += int(new)
         row['blocked'] += int(obs.get('policy',{}).get('allowed') is False)
@@ -175,7 +186,8 @@ def build(root,now):
     for name,team in board.ROLES.items():
         r = dict(role=name,team=team,calls=0,seconds=0,quota=0,assigned=0,completed=0,adopted=0,
                  overdue=0,plans=0,closed=0,measured=0,novel=0,reproduced=0,retired=0,blocked=0,
-                 audit_checks=0,audit_errors=0,verification_errors=0,ml_requests=0)
+                 audit_checks=0,audit_errors=0,verification_errors=0,ml_requests=0,
+                 ml_measured=0,ml_reviewed=0)
         r.update(cohort['by_role'].get(name,{}))
         roles[name] = r
     gpu = _usage(root,since,now,roles)

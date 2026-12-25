@@ -80,15 +80,58 @@ def receipt(row):
     if row['result'] is None:
         return dict(data,state='queued')
     report = json.loads(row['result'])
+    if (report.get('asof',row['day'])!=row['day'] or report.get('horizon',row['h'])!=row['h']
+            or report.get('code',row['code'])!=row['code']):
+        return dict(data,state='unavailable',available=False)
     family = report['families'].get(row['family'],{})
-    trial = next((t for t in family.get('trials',[]) if t['variant']==row['variant']),None)
-    if not trial:
-        return dict(data,state='skipped',reason=report.get('reason',report['status']))
+    matches = [t for t in family.get('trials',[]) if t['variant']==row['variant']]
+    if not matches:
+        return dict(data,state='skipped',reason=report.get('reason',report.get('status','no_trial')))
+    if len(matches)!=1 or type(matches[0]['variant']) is not int:
+        return dict(data,state='unavailable',available=False)
+    trial = matches[0]
+    if family.get('variant')==row['variant'] and trial['status']=='ok':
+        # Replays only exist for each family's chosen variant.
+        data.update({k:family[k] for k in ('rolling','historical') if k in family})
+    if report.get('revision'):
+        data['revision'] = report['revision']
     return dict(data,state='completed' if trial['status']=='ok' else trial['status'],trial=trial,
                 selected=report['selected']==row['family'] and family.get('variant')==row['variant'])
 
 
 JOIN = ' FROM requests q LEFT JOIN runs r USING(day,code,h) WHERE q.day=? AND q.h=? '
+
+
+def lookups(root,through,waiting):
+    """Resolve frozen jobs from the exact original request. Never enqueue or replay here."""
+    path = state(root)/'research.sqlite'
+    if (state(root)/'PAUSE').exists():
+        return {key:dict(state='paused') for key in waiting}
+    answers = {}
+    if not waiting or not path.is_file():
+        return answers
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=.3)) as db:
+            db.row_factory = sqlite3.Row
+            for (role,day),action in waiting.items():
+                if day>through or not valid_ml_trial(role,action):
+                    continue
+                row = db.execute('SELECT q.*,r.result'+JOIN+
+                    'AND q.role=? AND q.code=? AND q.family=? AND q.variant=?',
+                    (day,action['horizon'],role,action['code'],action['family'],action['variant'])).fetchone()
+                if row is None:
+                    continue
+                try:
+                    result = receipt(row)
+                    if result['state']=='queued' and day<through:
+                        result['state'] = 'expired'
+                    answers[role,day] = result
+                except (ValueError,KeyError,TypeError,AttributeError):
+                    # A malformed receipt must never be interpreted as a completed test.
+                    continue
+    except sqlite3.Error:
+        return {}
+    return answers
 
 
 def request(root,day,role,action):

@@ -182,19 +182,19 @@ class BrainTests(unittest.TestCase):
                 row = db.execute('SELECT identity FROM registrations WHERE asof=? AND role=?',
                                  (day,owner)).fetchone()
                 self.assertEqual(row['identity'],brains.org.fingerprint(plan))
-            return dict(available=True,asof=day,state='pending')
+            return dict(action,available=True,asof=day,state='queued',role=owner)
         examples = []
         def brief(root,day,h):
             return dict(asof=day,horizon=h,codes=[trial['code']],examples=examples if h==10 else [])
         worker = SimpleNamespace(brief=brief,request=Mock(side_effect=request),history=Mock(return_value=[]))
         self.enter_patch(patch.dict('sys.modules',{'ticker_ml':worker}))
         self.respond(plan,self.notes)
-        self.assertEqual(brains.turn(self.api,role)['state'],'complete')
+        self.assertEqual(brains.turn(self.api,role)['state'],'queued')
         worker.request.assert_called_once_with(self.root,self.day,role,trial)
         self.run_lab.assert_not_called()
         self.assertEqual(memory.findings(self.root,self.day),[])
-        journal = memory.recall(self.root,role,self.day)[0]
-        self.assertEqual((journal['decision'],journal['evidence']['state']),('abstain','pending'))
+        self.assertEqual(memory.recall(self.root,role,self.day),[])
+        self.assertEqual(self.api.ask.call_count,1)
         self.assertIn('ml_trial',self.api.ask.call_args_list[0].args[1])
         ctx = json.loads(self.api.ask.call_args_list[0].args[2])
         self.assertEqual(ctx['allowed_ml_families'],['xgboost'])
@@ -210,6 +210,137 @@ class BrainTests(unittest.TestCase):
         self.assertEqual(ctx['own_ml_requests'],worker.history.return_value)
         self.assertEqual(ctx['ticker_ml']['10']['examples'],examples)
         self.assertEqual(ctx['ticker_ml']['5']['examples'],[])
+
+    def start_ml(self):
+        import ticker_ml
+        self.owner = 'ml_director'
+        self.action = dict(tool='ml_trial',code='SH600006',family='lightgbm',variant=1,horizon=5)
+        self.enter_patch(patch.object(ticker_ml,'universe',return_value=[self.action['code']]))
+        self.enter_patch(patch.object(ticker_ml,'brief',side_effect=lambda root,day,h:
+                                    dict(asof=day,horizon=h,codes=[self.action['code']])))
+        self.respond(dict(self.plan,action=self.action))
+        self.assertEqual(brains.turn(self.api,self.owner)['state'],'queued')
+        self.assertEqual(self.api.ask.call_count,1)
+        self.assertEqual(memory.review_queue(self.root,self.day)['queued'],1)
+        with memory.connect(self.root) as db:
+            row = db.execute('SELECT * FROM sessions').fetchone()
+            self.assertIsNone(row['owner'])
+            self.assertIsNone(row['reflection'])
+
+    def finish_ml(self,**change):
+        import ticker_ml
+        trial = dict(status='ok',variant=1,validation=dict(n=44,wins=6,precision=6/44))
+        other = dict(status='ok',variant=0,validation=dict(n=10,wins=10,precision=1.))
+        report = dict(asof=self.day,horizon=5,status='ok',selected='lightgbm',
+                      families={'lightgbm':dict(variant=0,trials=[other,trial],rolling=dict(n=3,wins=3))})
+        report.update(change)
+        with closing(ticker_ml.database(self.root)) as db,db:
+            db.execute('INSERT INTO runs(day,code,h,result) VALUES(?,?,?,?)',
+                       (self.day,self.action['code'],5,json.dumps(report)))
+
+    def test_queued_trial_is_resumed_after_rollover_before_other_work(self):
+        self.start_ml()
+        self.assertEqual(brains.turn(self.api,self.owner)['state'],'queued')
+        self.assertEqual(self.api.ask.call_count,1)
+        self.finish_ml()
+        self.close.return_value = '2025-10-15'
+        self.assertEqual(memory.review_queue(self.root,self.close.return_value)['ready'],1)
+        self.respond(dict(self.notes,recipient=None))
+        with patch('challengers.review_one',side_effect=AssertionError('unexpected new review')):
+            outcome = brains.tick(self.api,{})
+        self.assertEqual((outcome['state'],outcome['asof'],outcome['role']),('complete',self.day,self.owner))
+        evidence = json.loads(self.api.ask.call_args.args[2])['result']
+        self.assertEqual(evidence['trial']['validation']['wins'],6)
+        self.assertFalse(evidence['selected'])
+        self.assertNotIn('rolling',evidence)
+        self.assertEqual(self.api.ask.call_count,2)
+        self.assertEqual(memory.findings(self.root,self.day)[0]['measurement']['validation']['n'],44)
+        self.assertEqual(memory.review_queue(self.root,self.day)['reviewed'],1)
+        self.close.return_value = self.day
+        self.assertEqual(brains.turn(self.api,self.owner)['state'],'idle')
+
+    def test_legacy_abstention_gets_one_separate_review_without_mutation(self):
+        self.start_ml()
+        self.finish_ml()
+        with memory.connect(self.root) as db:
+            db.execute('UPDATE sessions SET reflection=?,posted=0',
+                       (json.dumps(dict(self.notes,decision='abstain',recipient=None)),))
+            original = tuple(db.execute('SELECT observation,reflection,posted FROM sessions').fetchone())
+        queue = memory.review_queue(self.root,self.day)
+        self.assertEqual((queue['legacy'],queue['ready'],queue['reserved']),(1,1,1))
+        self.respond(self.notes)
+        self.assertEqual(brains.turn(self.api)['state'],'complete')
+        self.assertEqual(brains.turn(self.api,self.owner)['state'],'idle')
+        self.assertEqual(memory.recall(self.root,self.owner,self.day)[0]['decision'],'revise')
+        self.assertEqual(memory.review_queue(self.root,self.day)['reviewed'],1)
+        with memory.connect(self.root) as db:
+            self.assertEqual(tuple(db.execute('SELECT observation,reflection,posted FROM sessions').fetchone()),
+                             original)
+            self.assertEqual(db.execute('SELECT count(*) FROM ml_reviews').fetchone()[0],1)
+
+    def test_unavailable_expired_and_paused_requests_never_trigger_a_review(self):
+        import ticker_ml
+        self.start_ml()
+        self.assertEqual(memory.review_queue(self.root,'2025-10-15')['expired'],1)
+        self.finish_ml(horizon=10)
+        self.assertEqual(memory.review_queue(self.root,self.day)['unavailable'],1)
+        (ticker_ml.state(self.root)/'PAUSE').touch()
+        self.assertEqual(brains.turn(self.api,self.owner)['state'],'paused')
+        self.assertEqual(self.api.ask.call_count,1)
+
+    def test_pending_reserve_and_miss_stages_stop_new_plans(self):
+        self.start_ml()
+        with memory.connect(self.root) as db:
+            db.execute("INSERT INTO miss_cases(id,matured) VALUES('test',?)",(self.day,))
+        with patch.object(memory,'DAILY_LIMIT',5):
+            queue = memory.review_queue(self.root,self.day)
+            self.assertEqual((queue['remaining'],queue['reserved'],queue['miss_calls']),(4,3,2))
+            self.assertEqual(brains.turn(self.api,'quant')['state'],'reserved')
+            with memory.connect(self.root) as db:
+                db.execute("UPDATE miss_cases SET diagnosis='{}'")
+            self.assertEqual(memory.review_queue(self.root,self.day)['miss_calls'],1)
+            self.assertEqual(memory.claim(self.root,self.day,'fixture','quant')['role'],'quant')
+        self.assertEqual(self.api.ask.call_count,1)
+
+    def test_assigned_code_survives_example_rotation_for_its_specialist_only(self):
+        role = 'lightgbm_researcher'
+        case = dict(code='SH600006',horizon=5,specialists=[role])
+        cases = [case,dict(case,code='SH600007',specialists=[]),dict(case,code='SH600008')]
+        with patch('oversight.assignment',return_value=dict(cases=cases)), \
+                patch('ticker_ml.universe',return_value=['SH600006','SH600007']), \
+                patch('ticker_ml.brief',side_effect=lambda root,day,h:dict(asof=day,horizon=h,codes=[])):
+            ctx = brains.planning_context(self.root,self.day,role)
+        self.assertEqual(ctx['ticker_ml']['5']['codes'],['SH600006'])
+        self.assertEqual(ctx['ticker_ml']['10']['codes'],[])
+
+    def test_exact_measured_trial_counts_once_without_reproduction_credit(self):
+        import portfolio
+        self.start_ml()
+        self.finish_ml()
+        from collections import Counter
+        def count():
+            totals = Counter()
+            portfolio._journals(self.root,self.day,self.day,{self.owner:totals})
+            return tuple(totals[k] for k in ('ml_requests','measured','ml_measured','ml_reviewed',
+                                             'closed','reproduced'))
+        self.assertEqual(count(),(1,1,1,0,0,0))
+        self.respond(dict(self.notes,recipient=None))
+        self.assertEqual(brains.turn(self.api)['state'],'complete')
+        self.assertEqual(count(),(1,1,1,1,1,0))
+
+    def test_mutated_or_mismatched_queue_acknowledgements_stay_unavailable(self):
+        self.start_ml()
+        self.finish_ml()
+        with memory.connect(self.root) as db:
+            original = json.loads(db.execute('SELECT observation FROM sessions').fetchone()[0])
+            for key,value in [('role','ticker_model_selector'), ('family','xgboost'),('variant',0),
+                              ('code','SH600004'), ('horizon','10'), ('asof','2025-10-13')]:
+                observation = dict(original,result=dict(original['result'],**{key:value}))
+                db.execute('UPDATE sessions SET observation=?',(json.dumps(observation),))
+                db.commit()
+                self.assertEqual(memory.review_queue(self.root,self.day)['unavailable'],1,key)
+        self.assertEqual(brains.turn(self.api,self.owner)['state'],'unavailable')
+        self.assertEqual(self.api.ask.call_count,1)
 
     def test_ml_history_links_completed_trial_and_excludes_other_roles_and_future(self):
         import ticker_ml

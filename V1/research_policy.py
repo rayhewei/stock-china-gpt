@@ -63,6 +63,11 @@ def _eligible(matrix,fields):
     return int(matrix[sorted(fields)].all(axis=1).sum())
 
 
+def workload_current(meta,day):
+    """The management clock may be a later calendar day than the audited close."""
+    return bool(day and meta.get('asof',meta.get('time','')[:10])==day)
+
+
 def _reports(root,day,h):
     out = root/'out'
     management = root/'state'/'supervisor'
@@ -79,7 +84,7 @@ def _reports(root,day,h):
             elif name=='ticker_ml':
                 flags[name] = bool(org.ml_evidence(root,day,h))
             elif name=='workload':
-                flags[name] = (org.read(management/'management.json').get('time','')[:10]==day
+                flags[name] = (workload_current(org.read(management/'management.json'),day)
                     and bool(org.read(management/'audit.json').get('observed_roles_done_expected')))
             elif name=='failures':
                 path = (out if h==5 else out/'10d15')/'failures.csv'
