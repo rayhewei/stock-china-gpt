@@ -1,4 +1,4 @@
-"""Forty GPT roles with local research journals and independent reviews."""
+"""V1 GPT roles with local research journals and independent reviews."""
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import time

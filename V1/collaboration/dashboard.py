@@ -111,7 +111,8 @@ def brain_view():
     completed = sum(int(r['completed']) > 0 for r in roles)
     teams = {}
     for row in roles:
-        teams.setdefault(row['team'],[]).append(row)
+        label = 'Ticker-specific ML' if row['team']=='ticker_ml' else row['team'].capitalize()
+        teams.setdefault(label,[]).append(row)
     state = 'Paused' if status['paused'] else 'Enabled'
     parts = [f"""<article><small>{state} · {int(status['calls_today'])} of {int(status['budget'])} daily model calls used</small>
              <h2>{completed} of {len(roles)} roles have completed a research cycle</h2>
@@ -119,10 +120,10 @@ def brain_view():
              These experiments cannot trigger alerts or trades.</p>"""]
     if not completed:
         parts.append('<p>Waiting for the first completed cycle.</p>')
-    parts.append(' · '.join(f'<a href="#team-{i}">{esc(team.capitalize())}</a>' for i,team in enumerate(teams)))
+    parts.append(' · '.join(f'<a href="#team-{i}">{esc(team)}</a>' for i,team in enumerate(teams)))
     parts.append('</article>')
     for i,(team,rows) in enumerate(teams.items()):
-        parts.append(f'<article id="team-{i}"><h2>{esc(team.capitalize())} · {len(rows)}</h2>')
+        parts.append(f'<article id="team-{i}"><h2>{esc(team)} · {len(rows)}</h2>')
         for row in rows:
             role = row['role']
             label = esc(role.replace('_',' ').title())
@@ -165,6 +166,56 @@ def _num(value):
 
 def _label(value):
     return str(value or '—').replace('_',' ').title()
+
+
+def ticker_ml_view():
+    from organization import read
+    data = read(b.HOME/'out'/'ticker_ml'/'summary.json')
+    current = read(b.HOME/'out'/'summary.json').get('asof')
+    folder = b.HOME/'state'/'ticker_ml'
+    state = 'paused' if (folder/'PAUSE').exists() else read(folder/'last_batch.json').get('state','waiting')
+    parts = [f'<article><small>CPU research · Last batch {esc(state)}</small>'
+             '<h2>Ticker-Specific Machine Learning Department</h2>'
+             '<p>Each ticker has its own models for each target. Selection uses pre-2026 validation. '
+             'Later replays are exploratory. Only fresh, frozen calls count toward prospective results. '
+             'These models cannot send Slack alerts or place trades.</p></article>']
+    if not data:
+        return ''.join(parts)+'<article>Waiting for the first batch.</article>'
+    if data['asof']!=current:
+        parts.append('<article>Older snapshot · waiting for a matching close.</article>')
+    for key,item in data['horizons'].items():
+        parts.append(f"""<article><small>Close {esc(data['asof'])} · Updated {esc(data['updated'][:19])} Shanghai</small>
+            <h2>{int(key)} sessions · &gt;{int(item['target_pct'])}%</h2>
+            <p>{_num(item['processed'])} of {_num(item['total'])} tickers evaluated ·
+            {_num(item['supported'])} with a selection · {_num(item['trials'])} model trials ·
+            {_num(item['trial_errors'])} trial errors · {_num(item['failed'])} failed panels</p>
+            <p>{_num(item['signals'])} model signals in replay · {_num(item['screened'])} also meet
+            historical screening · {_num(item['pending_requests'])} queued agent requests at last refresh</p>""")
+        if item.get('screened_examples'):
+            parts.append(f"<h3>Historical screen · {_num(item['screened_tickers'])} distinct tickers</h3>")
+            parts.append(_table(['Ticker','Model','Wins','Settled','Precision','Lower 95%'],
+                [(r['code'],f"{r['family']} v{r['variant']}",r['rolling']['wins'],r['rolling']['n'],
+                  pct(r['rolling']['precision']),pct(r['rolling']['lower95'])) for r in item['screened_examples']]))
+        if item['examples']:
+            def record(m):
+                return f"{m['wins']}/{m['n']} · {pct(m['precision'])}"
+            parts.append('<h3>Examples ranked by validation lower bound</h3>')
+            parts.append(_table(['Ticker','Model','Validation','365-day replay','Replay lower 95%','Score / cutoff','Current replay'],
+                [(r['code'],f"{r['family']} v{r['variant']}",record(r['validation']),record(r['rolling']),
+                  pct(r['rolling']['lower95']),pct(r['score'])+' / '+pct(r['threshold']),
+                  'Signal' if r['signal'] else _label(r['abstention'])) for r in item['examples']]))
+        if item['requests']:
+            parts.append('<h3>Recent requests</h3>'+_table(['Agent','Ticker','Model','Variant','State'],
+                [(_label(r['role']),r['code'],r['family'],r['variant'],_label(r['state'])) for r in item['requests']]))
+        parts.append('<h3>Prospective evidence</h3>')
+        if item['prospective']:
+            parts.append(_table(['Ticker','Method','Settled','Wins','Precision','Lower 95%','Pending'],
+                [(r['code'],r['method'],r['n'],r['wins'],pct(r['precision']),pct(r['lower95']),r['pending'])
+                 for r in item['prospective']]))
+        else:
+            parts.append('<p>No prospective calls recorded for this target.</p>')
+        parts.append('</article>')
+    return ''.join(parts)
 
 
 def _forward_view(data):
@@ -307,10 +358,13 @@ def render(args):
     if mode=='brains':
         title = 'Agent brains'
         body = brain_view()
+    elif mode=='ticker_ml':
+        title = 'Ticker-specific ML'
+        body = ticker_ml_view()
     elif mode=='portfolio':
         title = 'Research portfolio'
         body = portfolio_view()
-    if mode not in ('brains','portfolio') or b.DB.exists():
+    if mode not in ('brains','portfolio','ticker_ml') or b.DB.exists():
         with b.connect() as db:
             counts = dict(db.execute('SELECT channel,count(*) FROM posts GROUP BY channel'))
             labs = [r[0] for r in db.execute("SELECT DISTINCT channel FROM posts WHERE channel LIKE 'lab-%' ORDER BY id DESC LIMIT 8")]
@@ -321,7 +375,7 @@ def render(args):
                 title = 'Experiment queue'
                 tasks = db.execute('SELECT * FROM tasks ORDER BY id DESC LIMIT 40')
                 body = ''.join(experiment(t) for t in tasks)
-            elif mode not in ('brains','portfolio'):
+            elif mode not in ('brains','portfolio','ticker_ml'):
                 title = 'Discussion' if tid else ('Search results' if q else channel.replace('-',' ').capitalize() or 'Research feed')
                 rows = b.thread(db,int(tid)) if tid else b.search(db,q,channel)
                 body = ''.join(message(p) for p in rows)
@@ -338,6 +392,7 @@ def render(args):
     <main><nav><a class="major" href="/">All research <span>{stats.get('posts',0)}</span></a>
     <a class="major{' active' if mode=='brains' else ''}" href="/?view=brains">Agent brains <span>{len(b.ROLES)}</span></a>
     <a class="major{' active' if mode=='portfolio' else ''}" href="/?view=portfolio">Research portfolio</a>
+    <a class="major{' active' if mode=='ticker_ml' else ''}" href="/?view=ticker_ml">Ticker-specific ML</a>
     <a class="major" href="/?view=experiments">Experiments <span>{sum(stats.get('experiments',dict()).values())}</span></a>
     <a class="major" href="/?view=workflows">Supervisor trials</a>
     <h4>Channels</h4>{nav}</nav><section>

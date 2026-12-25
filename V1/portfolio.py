@@ -13,6 +13,7 @@ import research_policy as policy
 
 
 DUTIES = {
+    **org.ML_TASKS,
     'chief_supervisor':'Allocate research using settled changes versus matched controls, coverage and uncertainty.',
     'operations_manager':'Honor dispatch priorities, reconcile missing receipts, and recover overdue handoffs.',
     'fundamentals':'Require point-in-time earnings history and identify missing disclosures before testing.',
@@ -92,7 +93,7 @@ def _journals(root,since,day,roles):
         plan = json.loads(r['plan'])
         obs = json.loads(r['observation'] or '{}')
         notes = json.loads(r['reflection'] or '{}')
-        measured = 'full' in obs.get('summary',{})
+        measured = plan['action']['tool']=='test' and 'full' in obs.get('summary',{})
         signature = policy.signature(plan['action']['spec']) if measured else None
         new = measured and signature not in seen
         if measured:
@@ -100,6 +101,8 @@ def _journals(root,since,day,roles):
         if r['asof']<since:
             continue
         row['plans'] += 1
+        if plan['action']['tool']=='ml_trial' and obs.get('summary',{}).get('available') is True:
+            row['ml_requests'] += 1
         row['closed'] += int(bool(notes))
         row['novel'] += int(new)
         row['blocked'] += int(obs.get('policy',{}).get('allowed') is False)
@@ -172,7 +175,7 @@ def build(root,now):
     for name,team in board.ROLES.items():
         r = dict(role=name,team=team,calls=0,seconds=0,quota=0,assigned=0,completed=0,adopted=0,
                  overdue=0,plans=0,closed=0,measured=0,novel=0,reproduced=0,retired=0,blocked=0,
-                 audit_checks=0,audit_errors=0,verification_errors=0)
+                 audit_checks=0,audit_errors=0,verification_errors=0,ml_requests=0)
         r.update(cohort['by_role'].get(name,{}))
         roles[name] = r
     gpu = _usage(root,since,now,roles)

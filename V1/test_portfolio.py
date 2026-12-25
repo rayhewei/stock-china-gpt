@@ -33,6 +33,18 @@ class PortfolioTests(unittest.TestCase):
         with patch.object(portfolio.policy,'readiness', return_value={}):
             return portfolio.build(self.root,dt.datetime.now(memory.ZONE))
 
+    def test_ml_requests_do_not_count_as_measured_or_reproduced(self):
+        role = 'catboost_researcher'
+        job = memory.claim(self.root,self.day,'fixture',role=role)
+        trial = dict(tool='ml_trial',horizon=5,code='SZ300829',family='catboost',variant=0)
+        memory.save(self.root,job,'plan',dict(action=trial))
+        memory.save(self.root,job,'observation',dict(summary=dict(available=True,state='pending')))
+        memory.save(self.root,job,'reflection',dict(decision='abstain'))
+        data = self.build()
+        row = next(r for r in data['roster'] if r['role']==role)
+        self.assertEqual((row['ml_requests'],row['closed'],row['measured'],row['reproduced']),(1,1,0,0))
+        self.assertEqual(data['duties'][role],organization.ML_TASKS[role])
+
     def test_scorecard_receipts_private_reviews_and_accounting(self):
         dispatch.write(self.root/'memory'/'validation'/(self.day+'.json'),dict(complete=True,
             **{role:dict(approve=False,reason='confidential') for role in organization.AUDITS}))
@@ -47,7 +59,7 @@ class PortfolioTests(unittest.TestCase):
         data = self.build()
         self.assertTrue(data['forward']['ready'])
         self.assertEqual(data['forward']['settled'],{'5':0,'10':0})
-        self.assertEqual(len(data['roster']),40)
+        self.assertEqual(len(data['roster']),48)
         self.assertEqual(set(data['allocation']),set(board.ROLES))
         rows = {r['role']:r for r in data['roster']}
         self.assertEqual((rows['director']['calls'],rows['director']['quota']),(2,1))

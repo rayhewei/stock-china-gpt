@@ -66,7 +66,7 @@ def _eligible(matrix,fields):
 def _reports(root,day,h):
     out = root/'out'
     management = root/'state'/'supervisor'
-    flags = dict.fromkeys(['coverage','failures','forward','vision','workload'],False)
+    flags = dict.fromkeys(['coverage','failures','forward','vision','workload','tickers','ticker_ml'],False)
     try:
         if org.snapshot(out)!=day:
             return flags
@@ -74,7 +74,11 @@ def _reports(root,day,h):
         return flags
     for name in flags:
         try:
-            if name=='workload':
+            if name=='tickers':
+                flags[name] = bool(org.ticker_evidence(out,day,h))
+            elif name=='ticker_ml':
+                flags[name] = bool(org.ml_evidence(root,day,h))
+            elif name=='workload':
                 flags[name] = (org.read(management/'management.json').get('time','')[:10]==day
                     and bool(org.read(management/'audit.json').get('observed_roles_done_expected')))
             elif name=='failures':
@@ -208,6 +212,21 @@ def check(root,day,role,plan):
         h = action['horizon']
         ready = _reports(root,day,h).get(action['source'],False)
         return dict(allowed=ready,horizon=h,reason='ready' if ready else 'stale_or_missing_report')
+    if action['tool']=='ml_trial':
+        if not org.valid_ml_trial(role,action):
+            raise ValueError('Invalid ticker ML trial')
+        h = action['horizon']
+        try:
+            brief = org.ml_evidence(root,day,h) if org.snapshot(root/'out')==day else {}
+        except _ERRORS:
+            brief = {}
+        if not brief:
+            return dict(allowed=False,horizon=h,reason='stale_or_missing_report')
+        # The worker can rotate displayed codes while the model writes its plan.
+        # The frozen selection was checked against its original planning context.
+        import ticker_ml
+        allowed = action['code'] in brief['codes'] or action['code'] in ticker_ml.universe(root,day)
+        return dict(allowed=allowed,horizon=h,reason='ready' if allowed else 'ticker_unavailable')
     if action['tool']!='test':
         raise ValueError('Unknown research tool')
     spec = lab.validate(action['spec'])

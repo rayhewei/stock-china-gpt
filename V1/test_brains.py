@@ -1,4 +1,5 @@
 """Offline integration tests for the LLM boundary, memory, scheduler and local tools."""
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -148,11 +149,101 @@ class BrainTests(unittest.TestCase):
 
     def test_mandates_and_idle_supervision(self):
         self.assertEqual(set(brains.MANDATES),set(board.ROLES))
-        self.assertEqual(len(set(brains.MANDATES.values())),40)
+        self.assertEqual(len(set(brains.MANDATES.values())),48)
         for key in ('running','pending','errors','workflow_error','collaboration_error'):
             self.assertEqual(brains.tick(self.api,{key:True})['state'],'deferred')
         self.api.ask.assert_not_called()
         self.assertFalse((self.root/'state').exists())
+
+    def test_ml_specialties_and_strict_trial_schema(self):
+        trial = dict(tool='ml_trial',code='SZ300829',family='xgboost',variant=0,horizon=5)
+        for role,allowed in brains.org.ML_ROLES.items():
+            self.assertEqual(board.ROLES[role],'ticker_ml')
+            for family in brains.org.ML_FAMILIES:
+                plan = dict(self.plan,action=dict(trial,family=family))
+                if family in allowed:
+                    self.assertEqual(brains.validate_plan(role,plan),plan)
+                else:
+                    with self.assertRaises(ValueError):
+                        brains.validate_plan(role,plan)
+        for change in (dict(variant=False),dict(variant=2),dict(variant='0'),dict(horizon=5.0),
+                       dict(code='SH1'),dict(code='../x'),dict(family='script'),dict(command='run')):
+            with self.assertRaises(ValueError):
+                brains.validate_plan('ml_director',dict(self.plan,action=dict(trial,**change)))
+        with self.assertRaises(ValueError):
+            brains.validate_plan('director',dict(self.plan,action=trial))
+
+    def test_ml_turn_registers_request_and_revisits_results_without_claiming_evidence(self):
+        role = 'xgboost_researcher'
+        trial = dict(tool='ml_trial',code='SZ300829',family='xgboost',variant=0,horizon=10)
+        plan = dict(self.plan,action=trial)
+        def request(root,day,owner,action):
+            with memory.connect(root) as db:
+                row = db.execute('SELECT identity FROM registrations WHERE asof=? AND role=?',
+                                 (day,owner)).fetchone()
+                self.assertEqual(row['identity'],brains.org.fingerprint(plan))
+            return dict(available=True,asof=day,state='pending')
+        examples = []
+        def brief(root,day,h):
+            return dict(asof=day,horizon=h,codes=[trial['code']],examples=examples if h==10 else [])
+        worker = SimpleNamespace(brief=brief,request=Mock(side_effect=request),history=Mock(return_value=[]))
+        self.enter_patch(patch.dict('sys.modules',{'ticker_ml':worker}))
+        self.respond(plan,self.notes)
+        self.assertEqual(brains.turn(self.api,role)['state'],'complete')
+        worker.request.assert_called_once_with(self.root,self.day,role,trial)
+        self.run_lab.assert_not_called()
+        self.assertEqual(memory.findings(self.root,self.day),[])
+        journal = memory.recall(self.root,role,self.day)[0]
+        self.assertEqual((journal['decision'],journal['evidence']['state']),('abstain','pending'))
+        self.assertIn('ml_trial',self.api.ask.call_args_list[0].args[1])
+        ctx = json.loads(self.api.ask.call_args_list[0].args[2])
+        self.assertEqual(ctx['allowed_ml_families'],['xgboost'])
+        self.assertIn(trial['code'],ctx['ticker_ml']['10']['codes'])
+        examples.append(dict(code=trial['code'],family='xgboost',n=3,wins=1))
+        next_day = '2025-10-15'
+        self.close.return_value = next_day
+        report = dict(tool='inspect',source='ticker_ml',horizon=10)
+        self.assertEqual(brains.report(self.root,next_day,report)['data']['examples'],examples)
+        worker.history.return_value = [dict(trial,state='completed',asof=self.day)]
+        ctx = brains.planning_context(self.root,next_day,role)
+        worker.history.assert_called_with(self.root,next_day,role)
+        self.assertEqual(ctx['own_ml_requests'],worker.history.return_value)
+        self.assertEqual(ctx['ticker_ml']['10']['examples'],examples)
+        self.assertEqual(ctx['ticker_ml']['5']['examples'],[])
+
+    def test_ml_history_links_completed_trial_and_excludes_other_roles_and_future(self):
+        import ticker_ml
+        role = 'probability_calibrator'
+        action = dict(tool='ml_trial',code='SZ300829',family='temporal',variant=1,horizon=5)
+        self.assertEqual(ticker_ml.history(self.root,self.day,role),[])
+        with patch.object(ticker_ml,'universe',return_value=[action['code']]):
+            for day in ('2025-10-09','2025-10-10','2025-10-13',self.day,'2025-10-15'):
+                receipt = ticker_ml.request(self.root,day,role,action)
+                self.assertEqual(receipt['state'],'queued')
+            ticker_ml.request(self.root,self.day,'ml_director',action)
+            trial = dict(status='ok',variant=1,brier=.06)
+            report = dict(selected='temporal',families=dict(temporal=dict(trials=[trial],variant=1)))
+            with closing(ticker_ml.database(self.root)) as db,db:
+                db.execute('INSERT INTO runs(day,code,h,result) VALUES(?,?,?,?)',
+                           (self.day,action['code'],5,json.dumps(report)))
+            obs = brains.observe(self.root,self.day,dict(action=action),role)
+            self.assertEqual(obs['result']['trial'],trial)
+            self.assertNotIn('full',obs['summary'])
+        items = ticker_ml.history(self.root,self.day,role)
+        self.assertEqual([x['asof'] for x in items],[self.day,'2025-10-13','2025-10-10'])
+        self.assertEqual([x['state'] for x in items],['completed','expired','expired'])
+        self.assertEqual(items[0]['trial'],trial)
+        self.assertTrue(all(x['role']==role for x in items))
+
+    def test_ml_turn_cannot_queue_an_invented_ticker(self):
+        action = dict(tool='ml_trial',code='SZ300829',family='temporal',variant=1,horizon=5)
+        self.respond(dict(self.plan,action=action))
+        worker = SimpleNamespace(brief=lambda root,day,h:dict(asof=day,horizon=h,codes=['SH600000']),
+                                 request=Mock(),history=Mock(return_value=[]))
+        with patch.dict('sys.modules',{'ticker_ml':worker}):
+            self.assertEqual(brains.turn(self.api,'ml_director')['state'],'error')
+        worker.request.assert_not_called()
+        self.gate.assert_not_called()
 
     def test_other_roles_can_work_after_recoveries_only_when_idle(self):
         self.api.SLOT = agents.SLOT

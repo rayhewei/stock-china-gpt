@@ -25,7 +25,7 @@ TASKS = {
     'performance_auditor': 'Audit agent completion, stagnation and reliability. Identify one weakness and a falsifiable remedy. Audit degraded methods on monthly review.',
     'organization_architect': 'Review division of labor. Choose two different specialties for the director and gap analyst. Replace redundant specialties. Propose a missing role and justify any retirement. Add "director" and "gap_analyst" to JSON using only '+str(SPECIALTIES),
     'resource_manager': 'Allocate CPU workers, parallel LLM calls and one nightly GPU challenger based on evidence. Add integer "workers" (1-4), integer "parallel" (1-2), and "gpu" from '+str(GPU),
-    'operations_manager': 'Diagnose gaps in workload completion. Recommend recovery and prioritize a track. Add "priority" from '+str(tuple(TRACKS)),
+    'operations_manager': 'Diagnose gaps in workload completion. Check ticker_ml CPU requests against completed experiments for each horizon. Recommend recovery and prioritize a track. Add "priority" from '+str(tuple(TRACKS)),
     'chief_supervisor': 'Prioritize >90% prospective precision for individual ticker-method pairs. Ask which tickers show repeatability and whether agreement helps on unseen calls. Assign a falsifiable test to the next director. Check sample sizes, coverage, uncertainty and audit findings. Add "focus" from '+str(SPECIALTIES)
 }
 
@@ -201,6 +201,8 @@ def manage(now,status):
     evidence['tickers'] = {str(h):organization.ticker_evidence(
         api.HERE/'out',evidence['close'].get('asof'),h) for h in (5,10)}
     if evidence['close'].get('asof'):
+        evidence['ticker_ml'] = {str(h):organization.ml_evidence(
+            api.HERE,evidence['close']['asof'],h) for h in (5,10)}
         import miss_review
         evidence['prediction_reviews'] = miss_review.brief(api.HERE,evidence['close']['asof'])
         status['open_prediction_reviews'] = evidence['prediction_reviews']['open']

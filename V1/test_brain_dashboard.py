@@ -32,7 +32,8 @@ class BrainDashboardTests(unittest.TestCase):
         page = self.render()
         self.assertFalse(self.db.exists())
         self.assertIn('href="/?view=brains"',page)
-        self.assertIn('0 of 40 roles',page)
+        self.assertIn('0 of 48 roles',page)
+        self.assertIn('Ticker-specific ML · 8',page)
         self.assertIn('Waiting for the first completed cycle',page)
         self.assertIn('shared &lt;model&gt;',page)
         for role in self.roles:
@@ -54,6 +55,6 @@ class BrainDashboardTests(unittest.TestCase):
         self.assertNotIn('secret',page)
         self.assertNotIn('board only',page)
         self.assertEqual(page.count('Private review'),len(b.PRIVATE)+1)
-        for fragment in ('1 of 40 roles','Paused · 7 of 80','Data through 2026-12-23 · 2 completed',
+        for fragment in ('1 of 48 roles','Paused · 7 of 80','Data through 2026-12-23 · 2 completed',
                          'Compare &lt;peers&gt;','reject','A &amp; B','try control','Rule 3/10','Coverage 4.00%'):
             self.assertIn(fragment,page)

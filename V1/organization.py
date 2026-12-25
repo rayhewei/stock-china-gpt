@@ -2,6 +2,30 @@
 import datetime as dt
 import hashlib
 import json
+import re
+
+# The scheduler only needs the CPU worker's public action vocabulary.
+ML_FAMILIES = ('logistic','xgboost','lightgbm','catboost','temporal')
+ML_ROLES = {
+    'ml_director': ML_FAMILIES,
+    'xgboost_researcher': ('xgboost',),
+    'lightgbm_researcher': ('lightgbm',),
+    'catboost_researcher': ('catboost',),
+    'time_series_researcher': ('temporal',),
+    'automl_researcher': ML_FAMILIES,
+    'ticker_model_selector': ML_FAMILIES,
+    'probability_calibrator': ML_FAMILIES,
+}
+ML_TASKS = {
+    'ml_director':'Prioritize one under-tested ticker and horizon. Specify a falsifiable CPU trial and follow up on previous requests.',
+    'xgboost_researcher':'Test whether XGBoost improves on the same ticker’s simpler baseline across chronological splits. Check depth sensitivity.',
+    'lightgbm_researcher':'Test whether LightGBM preserves precision on a later period for this ticker. Flag sparse leaves and coverage loss.',
+    'catboost_researcher':'Test CatBoost against a simpler control for one ticker. Investigate sensitivity to model complexity and rare positives.',
+    'time_series_researcher':'Test if the temporal model adds useful lag information on one ticker. Check label maturity and the chronological split.',
+    'automl_researcher':'Choose the next bounded family and variant for one ticker. Track repeated trials and challenge selection bias on unseen outcomes.',
+    'ticker_model_selector':'Compare methods separately on one ticker and horizon. Check matched dates, sample size and uncertainty. Never pool methods.',
+    'probability_calibrator':'Assess whether forecast probabilities match outcomes for the same ticker, method and horizon. Flag missing calibration evidence and abstain on insufficient history.',
+}
 
 TEAMS = {
     'management':'chief_supervisor organization_architect operations_manager performance_auditor resource_manager',
@@ -9,6 +33,7 @@ TEAMS = {
     'ten':'ten_director ten_quant ten_engineer ten_evaluator',
     'alternative':'capital_flow fundamentals sector_network news_events microstructure',
     'vision':'chart_designer visual_pattern_analyst cnn_researcher vision_transformer_researcher multimodal_researcher vision_auditor',
+    'ticker_ml':' '.join(ML_ROLES),
     'discovery':'gap_analyst research_explorer feature_engineer research_architect',
     'synthesis':'research_synthesis ensemble_learning contradiction_analysis meta_learning',
     'failure':'failure_analyst regime_analyst experiment',
@@ -16,6 +41,7 @@ TEAMS = {
 }
 TRACKS = {k:TEAMS[k] for k in ('alternative','failure','ten','validation')}
 TASKS = {
+    **ML_TASKS,
     'capital_flow':'Identify a test for institutional net inflows. Distinguish actual transactions from volume proxies. Flag absent feeds.',
     'fundamentals':'Assess earnings growth, ROE and reporting lag. Specify a causal test and the minimum disclosure history needed.',
     'sector_network':'Compare industry and correlated peers. Propose a sector divergence test with coverage requirements.',
@@ -51,7 +77,7 @@ def fingerprint(obj):
 def rules(role,base):
     if role in TEAMS['ten'].split():
         return base.replace('>10% over entry\non sessions 2-5','>15% over entry on sessions 2-10')
-    if role in ('capital_flow','fundamentals','sector_network','news_events','microstructure',
+    if role in ML_ROLES or role in ('capital_flow','fundamentals','sector_network','news_events','microstructure',
                 'failure_analyst','regime_analyst','leakage_auditor','execution_auditor','forward_auditor'):
         return dual(base)
     return base
@@ -104,6 +130,26 @@ def ticker_evidence(root,day,horizon):
     fwd = read(root/'forward'/'summary.json')
     if fwd.get('asof')==day:
         data['prospective'] = fwd.get('tickers',{}).get(str(horizon),{})
+    return data
+
+
+def valid_ml_trial(role,action):
+    return (role in ML_ROLES and isinstance(action,dict)
+            and set(action)=={'tool','horizon','code','family','variant'}
+            and action['tool']=='ml_trial' and action['family'] in ML_ROLES[role]
+            and type(action['horizon']) is int and action['horizon'] in (5,10)
+            and type(action['variant']) is int and action['variant'] in (0,1)
+            and isinstance(action['code'],str)
+            and re.fullmatch(r'(?:SH|SZ|BJ)[0-9]{6}',action['code']) is not None)
+
+
+def ml_evidence(root,day,horizon):
+    """Read only the current per-target CPU worker brief, without training a model."""
+    import ticker_ml
+    data = ticker_ml.brief(root,day,horizon)
+    if (not day or not isinstance(data,dict) or data.get('asof')!=day
+            or data.get('horizon')!=horizon or not isinstance(data.get('codes'),list)):
+        return {}
     return data
 
 

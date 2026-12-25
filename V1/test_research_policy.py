@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -92,6 +93,34 @@ class PolicyTests(unittest.TestCase):
             check = policy.check(self.root,self.day,'director',dict(action=action))
             self.assertEqual(check['allowed'],expected)
         self.assertFalse(policy.check(self.root,self.day,'ten_director',dict(action=dict(action,horizon=10)))['allowed'])
+
+    def test_tickers_and_ml_policy_require_same_target_close_and_available_code(self):
+        current = dict(asof=self.day,horizon=5,codes=['SZ300829'])
+        trial = dict(tool='ml_trial',horizon=5,code='SZ300829',family='temporal',variant=1)
+        def gate(action,role='time_series_researcher'):
+            return policy.check(self.root,self.day,role,dict(action=action))
+        inspect = dict(tool='inspect',source='ticker_ml',horizon=5)
+        with patch('ticker_ml.brief',return_value=current) as report:
+            self.assertTrue(gate(inspect)['allowed'])
+            self.assertTrue(gate(trial)['allowed'])
+            self.assertFalse(gate(dict(inspect,horizon=10))['allowed'])
+            self.assertFalse(gate(dict(trial,horizon=10))['allowed'])
+            self.assertEqual(gate(dict(trial,code='SH600000'))['reason'],'ticker_unavailable')
+            with patch('ticker_ml.universe',return_value=['SH600000']):
+                self.assertTrue(gate(dict(trial,code='SH600000'))['allowed'])
+            with self.assertRaises(ValueError):
+                gate(trial,'catboost_researcher')
+            report.return_value = dict(current,asof='2026-11-25')
+            self.assertFalse(gate(trial)['allowed'])
+            self.assertFalse(gate(inspect)['allowed'])
+            report.return_value = current
+            summary = self.out/'summary.json'
+            meta = dict(policy.org.read(summary),historical_examples=[],alerts=0,alert_pairs=0,corroborated=0)
+            self.write(summary,meta)
+            self.assertTrue(gate(dict(inspect,source='tickers'))['allowed'])
+            self.write(summary,dict(meta,coverage=94))
+            self.assertFalse(gate(dict(inspect,source='tickers'))['allowed'])
+            self.assertFalse(gate(trial)['allowed'])
 
     def test_primary_duplicate_aliases_stress_and_privacy(self):
         prior = self.plan()

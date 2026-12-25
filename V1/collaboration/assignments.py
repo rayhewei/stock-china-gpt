@@ -121,10 +121,23 @@ def _measurement(action, day, observation):
         if (summary.get('full')==score and type(n) is int and n>0
                 and type(wins) is int and 0<=wins<=n):
             return f"{action['spec']['horizon']} sessions, {wins}/{n} historical calls"
+    elif (action['tool']=='ml_trial' and result.get('available') is True
+          and result.get('source')=='ticker_ml' and result.get('state')=='completed'
+          and result.get('horizon')==str(action['horizon'])
+          and all(result.get(k)==action[k] for k in ('code','family','variant'))):
+        trial = result.get('trial',{})
+        score = trial.get('validation',{})
+        n,wins = score.get('n'),score.get('wins')
+        if (trial.get('status')=='ok' and trial.get('variant')==action['variant']
+                and type(n) is int and n>0 and type(wins) is int and 0<=wins<=n):
+            return (f"{action['code']} {action['family']} v{action['variant']}, "
+                    f"{action['horizon']} sessions, {wins}/{n} validation calls")
     elif (action['tool']=='inspect' and result.get('available') is True and result.get('data')
           and result.get('source')==action['source'] and result.get('horizon')==str(action['horizon'])):
         if action['source']=='forward' and not any((m.get('n') or 0)>0 for m in
                 result['data'].get('most_settled',{}).values()):
+            return
+        if action['source']=='ticker_ml' and not result['data'].get('examples'):
             return
         return f"{action['source']} report, {action['horizon']} sessions"
 

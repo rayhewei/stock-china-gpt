@@ -11,10 +11,10 @@ import organization
 
 
 ZONE = dt.timezone(dt.timedelta(hours=8))
-DAILY_LIMIT = 88  # 40 plans and reviews, plus limited retries, across all processes.
+DAILY_LIMIT = 88  # Shared call budget. Oldest completed close rotates first across all 48 roles.
 WEB = {'market', 'research_explorer'}
 PRIORITY = ('director', 'ten_director', 'chief_supervisor', 'failure_analyst',
-            'regime_analyst', 'sector_network', 'research_architect', 'forward_auditor')
+            'regime_analyst', 'sector_network', 'research_architect', 'forward_auditor', 'ml_director')
 ORDER = tuple(dict.fromkeys((*PRIORITY, *board.ROLES)))
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions(

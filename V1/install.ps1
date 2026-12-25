@@ -26,3 +26,4 @@ foreach ($job in @(
 }
 
 if (-not $ManagementOnly) { & (Join-Path $PSScriptRoot 'collaboration\install.ps1') }
+if (-not $ManagementOnly) { & (Join-Path $PSScriptRoot 'install_ticker_ml.ps1') }

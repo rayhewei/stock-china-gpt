@@ -25,14 +25,19 @@ class OrganizationTests(unittest.TestCase):
 
     def test_roster(self):
         roles = ' '.join(org.TEAMS.values()).split()
-        self.assertEqual(len(roles),40)
-        self.assertEqual(len(set(roles)),40)
+        self.assertEqual(len(roles),48)
+        self.assertEqual(len(set(roles)),48)
         wired = set().union(dict(agents.ROLES),discovery.TASKS,synthesis.TASKS,vision.TASKS,
                             supervisor.TASKS,org.AUDITS,org.TASKS)
         self.assertEqual(set(roles),wired)
         self.assertEqual(set(org.AUDITS),set(org.TEAMS['validation'].split()))
         self.assertIn('>15%',org.rules('ten_director',agents.RULES))
         self.assertNotIn('>10%',org.rules('ten_engineer',agents.RULES))
+        self.assertEqual(set(org.TEAMS['ticker_ml'].split()),set(org.ML_TASKS))
+        self.assertEqual(len(org.ML_ROLES),8)
+        for role in org.ML_ROLES:
+            self.assertIn('>10%',org.rules(role,agents.RULES))
+            self.assertIn('>15%',org.rules(role,agents.RULES))
 
     def test_resume_and_veto(self):
         def reply(role,task,context):

@@ -78,6 +78,29 @@ class BrainMemoryTests(unittest.TestCase):
         latest = memory.recall(self.root, 'director', self.tomorrow, limit=1)
         self.assertEqual([r['lesson'] for r in latest], ['later'])
 
+    def test_full_roster_rotates_across_the_unchanged_daily_call_budget(self):
+        self.assertEqual(memory.DAILY_LIMIT,88)
+        served = set(memory.ORDER[:43])
+        with memory.connect(self.root) as db:
+            db.executemany('INSERT INTO sessions(role,asof,reflection) VALUES(?,?,?)',
+                           [(r,self.day,'{}') for r in served])
+            db.executemany('INSERT INTO calls VALUES(?,?,?,?,?)',
+                           [(self.day,r,self.day,s,self.now) for r in served for s in ('plan','reflection')])
+        job = self.claim()
+        served.add(job['role'])
+        for stage in ('plan','reflection'):
+            self.assertTrue(memory.charge(self.root,job,stage))
+        self.complete(job,'first close')
+        self.assertEqual(self.claim(),'budget')
+        remaining = set(board.ROLES)-served
+        self.assertEqual(len(remaining),4)
+        self.now += 86400
+        for _ in range(4):
+            job = self.claim(day=self.tomorrow)
+            remaining.remove(job['role'])
+            self.complete(job,'second close')
+        self.assertFalse(remaining)
+
     def test_status_redacts_all_private_roles(self):
         self.assertTrue(all(r['state']=='waiting' for r in self.status()['roles']))
         for role in board.PRIVATE:

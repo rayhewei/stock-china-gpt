@@ -94,6 +94,30 @@ class AssignmentTests(unittest.TestCase):
             self.assertEqual(len(board.thread(db,key)),3)
             self.assertEqual(db.execute('SELECT count(*) FROM tasks').fetchone()[0],0)
 
+    def test_ml_assignment_needs_a_report_beyond_a_request_receipt(self):
+        owner = 'ticker_model_selector'
+        key = self.send(author='ml_director',owner=owner)
+        trial = dict(tool='ml_trial',horizon=5,code='SZ300829',family='logistic',variant=0)
+        receipt = dict(source='ticker_ml',asof=self.next_day,horizon='5',available=True,state='pending')
+        self.job(key,owner=owner,action=trial,observation=dict(summary=receipt,result=receipt))
+        self.assertEqual(a.sync(self.root,self.next_day)['counts']['accepted'],1)
+        report = dict(tool='inspect',horizon=5,source='ticker_ml')
+        for examples,state in [([], 'accepted'),([dict(code='SZ300829',wins=1,n=3)], 'completed')]:
+            result = dict(receipt,data=dict(examples=examples))
+            self.job(key,owner=owner,action=report,observation=dict(summary=receipt,result=result))
+            self.assertEqual(a.sync(self.root,self.next_day)['counts'][state],1)
+
+    def test_ml_trial_measurement_requires_matching_completed_validation(self):
+        action = dict(tool='ml_trial',horizon=5,code='SZ300829',family='logistic',variant=0)
+        result = dict(action,source='ticker_ml',asof=self.next_day,horizon='5',available=True,
+                      state='completed',trial=dict(status='ok',variant=0,validation=dict(n=4,wins=3)))
+        def measure(**changes):
+            return a._measurement(action,self.next_day,dict(result=dict(result,**changes)))
+        self.assertIn('3/4 validation calls',measure())
+        for change in (dict(state='queued'),dict(horizon='10'),dict(family='catboost'),
+                       dict(variant=1),dict(code='BJ920001'),dict(trial={})):
+            self.assertIsNone(measure(**change))
+
     def test_no_unrelated_private_or_broken_work_credited(self):
         key = self.send()
         self.job(key,owner='quant')
