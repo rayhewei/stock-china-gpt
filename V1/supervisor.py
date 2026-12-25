@@ -200,6 +200,10 @@ def manage(now,status):
         evidence['prior'] = {}
     evidence['tickers'] = {str(h):organization.ticker_evidence(
         api.HERE/'out',evidence['close'].get('asof'),h) for h in (5,10)}
+    if evidence['close'].get('asof'):
+        import miss_review
+        evidence['prediction_reviews'] = miss_review.brief(api.HERE,evidence['close']['asof'])
+        status['open_prediction_reviews'] = evidence['prediction_reviews']['open']
     for name in ('rolling_methods.csv','failures.csv'):
         path = api.HERE/'out'/name
         if path.exists():
@@ -285,6 +289,8 @@ def manage(now,status):
                              'If needed include engineering as a concise implementation request with an acceptance test. '
                              'Avoid repeating the existing backlog.')
                 if role=='chief_supervisor':
+                    task += (' Check unresolved prediction reviews. Assign falsifiable same-ticker tests '
+                             'from the recorded lessons. Keep historical cases separate from live misses.')
                     from collaboration.improvement import ELIGIBLE
                     task += (' Select up to two priority researchers for idle turns in optional leads, '
                              'using names from '+str(sorted(ELIGIBLE))+

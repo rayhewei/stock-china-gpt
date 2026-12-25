@@ -62,6 +62,7 @@ def _claim(root,day,check):
     with memory.connect(root) as db:
         db.execute('BEGIN IMMEDIATE')
         if (memory.paused(root,now,db) or memory.used(db,now)>=memory.DAILY_LIMIT or
+                db.execute('SELECT 1 FROM miss_cases WHERE expires>?',(now,)).fetchone() or
                 db.execute('SELECT 1 FROM sessions WHERE expires>?',(now,)).fetchone()):
             return
         db.execute("""CREATE TABLE IF NOT EXISTS challenges(method TEXT PRIMARY KEY,

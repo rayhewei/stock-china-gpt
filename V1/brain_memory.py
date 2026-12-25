@@ -43,6 +43,10 @@ def connect(root):
         db.execute('PRAGMA journal_mode=WAL')
         if not db.execute('PRAGMA user_version').fetchone()[0]:
             db.executescript(SCHEMA+'PRAGMA user_version=1;')
+        db.execute("""CREATE TABLE IF NOT EXISTS miss_cases(
+            id TEXT PRIMARY KEY,evidence TEXT,matured TEXT,director TEXT,
+            diagnosis TEXT,lesson TEXT,model TEXT,updated REAL,error TEXT,
+            retry REAL DEFAULT 0,owner TEXT,expires REAL DEFAULT 0)""")
         with db:
             yield db
     finally:
@@ -77,6 +81,8 @@ def claim(root, day, model, role=None):
         if used(db, now)>=DAILY_LIMIT:
             return 'budget'
         if db.execute('SELECT 1 FROM sessions WHERE expires>?', (now,)).fetchone():
+            return 'busy'
+        if db.execute('SELECT 1 FROM miss_cases WHERE expires>?',(now,)).fetchone():
             return 'busy'
         if (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='challenges'").fetchone()
                 and db.execute('SELECT 1 FROM challenges WHERE until>?',(now,)).fetchone()):

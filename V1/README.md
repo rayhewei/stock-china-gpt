@@ -1,5 +1,25 @@
 # StockChinaGPT V1
 
+### Reviewing prediction misses
+
+After a full horizon settles, the local forward ledger queues missed screened
+calls by source, signal date, ticker, method and horizon. For legacy snapshots
+that predate screening metadata, a separately verified Slack receipt can match
+an existing frozen call in `state/forward/confirmed_alerts/<horizon>.json`.
+This review metadata never changes frozen predictions or validation counts.
+
+The next eligible autonomous turns prioritize the failure analyst, then
+`director` for five sessions or `ten_director` for ten. The case remains open
+until the diagnosis, uncertainty, lesson, test and falsifier are recorded.
+Failed calls retry after an hour. The daily quota and pause switch still apply.
+Recent reviews inform the relevant researchers and the supervisor. The
+supervisor reports `open_prediction_reviews` in its local management status.
+
+Case records and additional replay evidence stay in the local
+`state/brains/research.db` tables `miss_cases` and `miss_checks`.
+Historical examples are explicitly labeled and excluded from prospective
+results. A review cannot change production filters or issue a Slack message.
+
 长期目标见 [AGENTS.md](../AGENTS.md)。对每只股票分别寻找至少一种命中率严格超过 90% 的方法。同一方法可用于多只股票，个股也可采用不同方法。其他股票的表现不能决定这只股票是否入选。历史筛选结果和未见数据上的前瞻验证分开报告。
 
 研究范围由仓库根目录 StockTicker.txt 指定。共享数据位于 StockData/交易所代码.csv，按日期升序写入新浪财经未复权日线，价格单位元，成交量单位股。收盘后北京时间 15:15 才纳入当日数据。GitHub 使用独立缓存，本机文件不会随云端作业同步。V2 可直接读取同一目录。

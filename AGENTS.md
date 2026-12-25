@@ -24,3 +24,8 @@ scheduled monitoring, validation reports and Slack.
   Preserve immutable prospective records. Report uncertainty and assess
   repeatability with unseen outcomes for each ticker, method and horizon.
   Use 2015–2025 for development and treat reused 2026 history as exploratory.
+- For each confirmed, settled prediction miss, retain the original record.
+  Require the failure analyst to separate observations from hypotheses,
+  then the responsible horizon director to record a lesson, a follow-up
+  test and a rejection criterion. Bring that evidence into later research.
+  Pending calls and days without qualifying signals are not failures.

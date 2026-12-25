@@ -191,6 +191,10 @@ def planning_context(root, day, role):
                lab=brain_lab.catalog(root, day), reports={k:SOURCES[k] for k in sources(role)},
                own_journal=memory.recall(root, role, day, limit=3))
     ctx.update(policy.context(root,day,role))
+    import miss_review
+    cases = miss_review.brief(root,day,role)
+    if cases:
+        ctx['prediction_reviews'] = cases
     if role not in board.PRIVATE and role!='experiment':
         ctx['tickers'] = {str(h):org.ticker_evidence(root/'out',day,h) for h in horizons(role)}
     if role in ('chief_supervisor','research_architect','operations_manager','meta_learning'):
@@ -312,6 +316,10 @@ def tick(api, health):
                 or not 0<=time.time()-dt.datetime.fromisoformat(watch['time']).timestamp()<1200):
             return dict(state='deferred')
     share(api.HERE)
+    import miss_review
+    pending_review = miss_review.review_one(api,org.snapshot(api.HERE/'out'))
+    if pending_review:
+        return pending_review
     import challengers
     review = challengers.review_one(api,org.snapshot(api.HERE/'out'))
     if review:

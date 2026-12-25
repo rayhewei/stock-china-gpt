@@ -320,6 +320,8 @@ def main(*,early=False):
         done.to_csv(dest/f'{h}d_outcomes.csv',index=False)
         report[str(h)] = json.loads(table.to_json(orient='index'))
         report.setdefault('tickers',{})[str(h)] = ticker_results(dest,h,done)
+        import miss_review
+        miss_review.ingest(HERE,h,done,days[-1])
         from collaboration.prospective import comparisons
         report.setdefault('board',{})[str(h)] = comparisons(done)
         print(h,'sessions',table.issued.sum(),'issued',len(done),'matured')
