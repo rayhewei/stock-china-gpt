@@ -328,7 +328,13 @@ def version():
     return digest.hexdigest()[:16]
 
 
+def progress(root,stage,**metrics):
+    write(state(root)/'last_batch.json',dict(state='running',stage=stage,
+          updated=dt.datetime.now(SHANGHAI).isoformat(),**metrics))
+
+
 def batch(root,limit,seconds,only=None):
+    progress(root,'loading_models')
     from ticker_experiment import evaluate
     start = time.monotonic()
     day = read(root/'out'/'summary.json').get('asof')
@@ -340,12 +346,15 @@ def batch(root,limit,seconds,only=None):
         raise ValueError('Ticker outside the closed universe')
     revision = version()
     with closing(database(root)) as db:
+        progress(root,'checking_calendar',asof=day)
         calendar = sessions(root,day,codes)
+        progress(root,'settling',asof=day)
         settle(root,db,calendar)
         work = rotation(db,day,codes)
         if only:
             work = [p for p in work if p[0] in only]
         count = 0
+        progress(root,'training',asof=day,processed=0)
         for code,h in work[:limit]:
             if (time.monotonic()-start>=seconds or (folder/'PAUSE').exists()
                     or read(root/'out'/'summary.json').get('asof')!=day):
@@ -358,7 +367,8 @@ def batch(root,limit,seconds,only=None):
                               selected=None,families={},research_only=True)
             record(db,code,result,revision,calendar,dt.datetime.now(SHANGHAI))
             count += 1
-            if count%30==0:
+            if count==1 or count%30==0:
+                progress(root,'training',asof=day,processed=count)
                 summarize(root,db,day,codes,revision)
         summary = summarize(root,db,day,codes,revision)
         return dict(state='complete',asof=day,processed=count,seconds=round(time.monotonic()-start,2),
