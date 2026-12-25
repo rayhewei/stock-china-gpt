@@ -233,6 +233,14 @@ def claim(root, day, model, role=None):
         import oversight
         priority = oversight.prioritize(root,day,priority)
         roster = [role] if role else sorted(priority, key=lambda r: previous.get(r, ''))
+        deployment = None
+        if not role:
+            try:
+                import org_discovery
+                roster,deployment = org_discovery.assign(root,day,roster,previous,now,db)
+            except Exception:
+                # A coordination fault must not prevent the normal rotation.
+                pass
         stats,ready = _queue(root,day,db,now)
         if stats['remaining']<=stats['miss_calls']:
             return 'reserved'
@@ -265,7 +273,9 @@ def claim(root, day, model, role=None):
             key = uuid.uuid4().hex
             db.execute('UPDATE sessions SET owner=?,expires=? WHERE role=? AND asof=?',
                        (key, now+600, name, row['asof']))
+            assigned = deployment if deployment and deployment['owner']==name and not close else None
             return dict(row, owner=key, through=day, receipt=ready.get((name,close)),
+                        organization_trial=assigned,
                         legacy=bool(row['reflection']),review_model=model)
         if role:
             for item in stats['items']:

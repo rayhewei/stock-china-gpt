@@ -414,6 +414,16 @@ class BrainTests(unittest.TestCase):
                 self.assertNotIn('secret',requests[-1][1])
             agents.ask('director','Independent veto.','input')
             self.assertNotIn('secret',requests[-1][1])
+            for role,task in (('chief_supervisor','Organizational discovery.'),
+                              ('performance_auditor','Organizational review.')):
+                agents.ask(role,task,'workflow counts')
+                cmd,prompt = requests[-1]
+                self.assertIn('web_search="disabled"',cmd)
+                self.assertIn('shell_tool',cmd)
+                self.assertIn('unified_exec',cmd)
+                self.assertIn('read-only',cmd)
+                self.assertIn('workflow counts',prompt)
+                self.assertNotIn('secret',prompt)
             agents.ask('market',brains.START+'plan','input')
             cmd, prompt = requests[-1]
             self.assertIn('web_search="disabled"',cmd)

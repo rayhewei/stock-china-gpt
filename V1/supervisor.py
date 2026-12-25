@@ -277,6 +277,11 @@ def manage(now,status):
         except Exception as exc:
             status['oversight_error'] = type(exc).__name__+': '+str(exc)[-160:]
     evidence['workflow_review'] = read(HOME/'workflows.json')
+    discovered = oversight.read(HOME/'discovery'/'summary.json')
+    if discovered:
+        import org_discovery
+        evidence['organizational_experiments'] = [p for p in org_discovery.brief(discovered)
+            if p['status'] in ('declined','expired','inconclusive','rolled_back','engineering')]
     evidence['collaboration'] = board_status()
     if evidence['close'].get('asof'):
         day = evidence['close']['asof']
@@ -424,11 +429,19 @@ def reconcile(now):
     return 0
 
 
+def discover(now):
+    import org_discovery
+    result = org_discovery.tick(api,now)
+    return {key:result.get(key) for key in
+            ('asof','state','observations','metrics','active','next_action')}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--running',action='store_true')
     parser.add_argument('--manage',action='store_true')
     parser.add_argument('--reconcile',action='store_true')
+    parser.add_argument('--discover',action='store_true')
     parser.add_argument('--ml-ready',action='store_true')
     args = parser.parse_args()
     HOME.mkdir(parents=True,exist_ok=True)
@@ -437,6 +450,9 @@ def main():
     now = dt.datetime.now(api.SHANGHAI)
     if args.reconcile:
         return reconcile(now)
+    if args.discover:
+        print(json.dumps(discover(now),ensure_ascii=False))
+        return 0
     checks = inspect(api.SLOT,api.MEM)
     pending = [k for k,v in checks.items() if v['missing']]
     if args.manage:
@@ -454,6 +470,10 @@ def main():
             engineering(organization.snapshot(api.HERE/'out'),status)
         except Exception as exc:
             status['engineering_error'] = type(exc).__name__+': '+str(exc)[-160:]
+        try:
+            status['discovery'] = discover(dt.datetime.now(api.SHANGHAI))
+        except Exception as exc:
+            status['discovery_error'] = type(exc).__name__
         if not args.running and not status['errors']:
             try:
                 from collaboration import discussion
@@ -477,7 +497,7 @@ def main():
                                                 oversight.read(STATUS).get('ml_worker',{}))
     management = read(HOME/'management.json')
     status['management_errors'] = management.get('errors',{})
-    for key in ('workflow_error','collaboration_error','portfolio_error','oversight_error','engineering_error'):
+    for key in ('workflow_error','collaboration_error','portfolio_error','oversight_error','engineering_error','discovery_error'):
         if key in management:
             status['management_errors'][key] = management[key]
     if not management or now-dt.datetime.fromisoformat(management['time'])>dt.timedelta(hours=1):

@@ -108,15 +108,108 @@ def workflow_view(db):
     return ''.join(parts)
 
 
+def _discovery_rows(data,key):
+    rows = data.get(key)
+    return [r for r in rows if isinstance(r,dict)] if isinstance(rows,list) else []
+
+
+def _measurement(value):
+    # Operational metrics can be fractional. Keep missing observations distinct from zero.
+    return f'{value:,}' if type(value) in (int,float) else '—'
+
+
+def _discovery_proposal(item,expanded):
+    def field(key):
+        return esc(str(item.get(key) or '—'))
+    owner = esc(_label(item.get('owner')))
+    partner = ' · Partner '+esc(_label(item['partner'])) if item.get('partner') else ''
+    criterion = 'Acceptance test' if item.get('kind')=='engineering' else 'Stop rule'
+    review = item.get('review')
+    decision = 'Pending' if item.get('status')=='proposed' else 'No review recorded'
+    if isinstance(review,dict) and review.get('role'):
+        role = str(review['role'])
+        if role in b.PRIVATE:
+            decision = 'Private review'
+        else:
+            vote = review.get('approve')
+            decision = _label(role)+' · '+('Approved' if vote is True else 'Declined' if vote is False else 'Pending')
+            if review.get('reason'):
+                decision += ' · '+str(review['reason'])
+    parts = [f"""<details{' open' if expanded else ''}><summary><b>{esc(_label(item.get('status')))}</b>
+        · {field('title')} · {owner}</summary>
+        <p>{field('day')} · {esc(_label(item.get('kind')))} · Owner {owner}{partner}</p>
+        <p><strong>Evidence</strong> · {field('evidence')}<br>
+        <strong>Hypothesis</strong> · {field('hypothesis')}<br>
+        <strong>Proposed change</strong> · {field('change')}</p>
+        <p><strong>Independent review</strong> · {esc(decision)}</p>
+        <p><strong>{esc(_label(item.get('metric')))}</strong> · Baseline {_measurement(item.get('baseline'))}
+        · Minimum {field('direction')} of {_measurement(item.get('min_delta'))}<br>
+        <strong>{criterion}</strong> · {field('stop')}</p>"""]
+    results = _discovery_rows(item,'results')
+    if results:
+        parts.append(_table(['Close','Group','Observed value','Planned turn observed'],
+            [(r.get('day','—'),'Follow-up' if r.get('arm')=='followup' else _label(r.get('arm')),_measurement(r.get('value')),
+              'Yes' if r.get('exposed') is True else 'No' if r.get('exposed') is False else '—')
+             for r in results]))
+    if type(item.get('effect')) in (int,float):
+        parts.append('<p>Measured effect · '+_measurement(item['effect'])+'</p>')
+    if item.get('reason'):
+        parts.append('<p><strong>Outcome</strong> · '+field('reason')+'</p>')
+    post = item.get('post')
+    if type(post) is int and post>0:
+        parts.append(f'<p><a href="/?thread={post}">Open discussion →</a></p>')
+    return ''.join(parts)+'</details>'
+
+
+def discovery_view(data):
+    if not data:
+        return '<article><h2>Organizational discovery</h2>Waiting for the first scan.</article>'
+    parts = [f"""<article><small>Close {esc(str(data.get('asof') or '—'))} · Updated {esc(str(data.get('time') or '—'))}</small>
+        <h2>Organizational discovery · {esc(_label(data.get('state')))}</h2>
+        <p>{_num(data.get('observations'))} distinct closes · {_num(data.get('metrics'))} workflow metrics.
+        These results measure collaboration. They cannot establish prediction accuracy or authorize alerts.</p>
+        <p><strong>Next step</strong> · {esc(str(data.get('next_action') or 'Awaiting supervisor update.'))}</p>"""]
+    proposals = _discovery_rows(data,'proposals')
+    active = data.get('active')
+    proposals.sort(key=lambda r: (active is not None and r.get('id')==active,str(r.get('day') or '')),reverse=True)
+    for i,item in enumerate(proposals):
+        parts.append(_discovery_proposal(item,i==0))
+    if not proposals:
+        parts.append('<p>No proposals recorded yet.</p>')
+    record = data.get('track_record')
+    if isinstance(record,dict):
+        parts.append(f"""<h3>Supervisor record over {_num(record.get('closes'))} recent closes</h3>
+            <p>{_num(record.get('abstentions'))} abstentions · {_num(record.get('incomplete'))} incomplete reviews
+            · {_num(record.get('missed_turns'))} unverified turns · {_num(record.get('passed_probation'))} passed probation</p>""")
+        if isinstance(record.get('statuses'),dict) and record['statuses']:
+            parts.append(_table(['Proposal status','Count'],
+                                [(_label(k),_num(v)) for k,v in sorted(record['statuses'].items())]))
+    measurements = data.get('measurements')
+    if isinstance(measurements,dict) and measurements:
+        parts.append('<details><summary>Latest observations · '+esc(str(data.get('asof') or ''))+'</summary>'
+                     '<p>Close metrics may still be accumulating. Other counts cover the last seven days '
+                     'or the current backlog. A reflection start does not prove a completed review.</p>'+
+                     _table(['Metric','Value'],[(_label(k),_measurement(v)) for k,v in sorted(measurements.items())])
+                     +'</details>')
+    changes = _discovery_rows(data,'changes')
+    if changes:
+        parts.append('<details><summary>Recent changes in workflow metrics</summary>'+_table(
+            ['Metric','Previous','Current','Change'],
+            [(_label(r.get('metric')),*(_measurement(r.get(k)) for k in ('previous','current','delta')))
+             for r in changes])+'</details>')
+    return ''.join(parts)+'</article>'
+
+
 def supervisor_view():
     import oversight
     home = b.HOME/'state'/'supervisor'
+    discovery = discovery_view(oversight.read(home/'discovery'/'summary.json'))
     data = oversight.read(home/'oversight.json')
     if not data:
-        return '<article>Waiting for the first supervisor review.</article>'
+        return discovery+'<article>Waiting for the first supervisor review.</article>'
     budget = data['budget']
     reviews = budget.get('reviews',{})
-    parts = [f"""<article><small>Close {esc(data['asof'])} · Reviewed {esc(data['time'])}</small>
+    parts = [discovery,f"""<article><small>Close {esc(data['asof'])} · Reviewed {esc(data['time'])}</small>
         <h2>Research capacity</h2>
         <p>{_num(budget.get('served'))} of {_num(budget.get('roles'))} roles have recorded a turn for this close.
         Daily autonomous calls used on {esc(budget.get('date','—'))} · {_num(budget.get('used'))} of {_num(budget.get('limit'))}.

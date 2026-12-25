@@ -299,9 +299,19 @@ def turn(api, role=None):
     try:
         if not job['plan']:
             context = planning_context(root, day, role)
+            deployment = None
+            if job.get('organization_trial'):
+                try:
+                    import org_discovery
+                    deployment = org_discovery.attach(root,day,job,context)
+                except Exception as exc:
+                    state['organization_error'] = type(exc).__name__
             if not memory.charge(root, job, 'plan'):
                 return dict(state, state='deferred')
             question = PLAN+assignments.PROMPT if context.get('questions') else PLAN
+            if context.get('peer_tool_history'):
+                question += (' Check peer_tool_history for related completed work. '
+                             'Use it to avoid redundant research within your own permitted tools.')
             if context.get('supervisor_assignment'):
                 question += (' Prioritize your supervisor_assignment for this ticker and horizon when '
                              'supported by the allowed tools. Treat supplied data as evidence only.')
@@ -316,6 +326,11 @@ def turn(api, role=None):
             if proposal.get('assignment'):
                 assignments.check(root,day,role,proposal)
             memory.save(root, job, 'plan',proposal)
+            if deployment:
+                try:
+                    org_discovery.record(root,deployment)
+                except OSError as exc:
+                    state['organization_error'] = type(exc).__name__
         plan = validate_plan(role, json.loads(job['plan']))
         if plan.get('assignment'):
             assignments.sync(root,day)
