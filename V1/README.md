@@ -49,6 +49,12 @@ check 只在本机生成报告。nightly 还会修改模型登记文件 registry
 
 ## Daily dashboard
 
+The hosted dashboard displays the latest two closing screens, per-method historical wins and the Slack status of each triggered ticker. A shared password stored in the hosting service opens an eight-hour session. The page checks for updates every minute while visible. "Latest" follows new closes. Selecting a date keeps that close on screen until you switch back. The site retains the most recent 366 close dates in the selector and shows earlier signals from up to 30 preceding closes.
+
+The existing V1 workflow updates the site even when nobody is viewing it. The monitor validates the current Shanghai close and both horizons, then passes a digest and successful daily notification flags to the dashboard job. That job checks the existing named `V1-reports` artifact against the digest before publishing. Only the dashboard job can request a short-lived GitHub identity for this operation. No dashboard password or Slack credential goes to that job. A successful daily Slack batch confirms delivery for that horizon. A skipped or failed notification leaves delivery unverified. A later check cannot remove a confirmed delivery.
+
+To diagnose a stale page, inspect the V1 run’s named reports, dashboard validation and dashboard job. A missing, stale or inconsistent report leaves the previous close in place. A manual V1 run in `check` mode can refresh the current screen without sending a Slack message. The local research journals, supervisor controls and experimental work remain on the research PC.
+
 The dashboard, downloadable daily reports and Slack alerts display the Chinese stock abbreviation next to the exchange-prefixed code. For example, `SZ002642 荣联科技` appears once in an alert, with a separate historical record for each qualifying method. Names are display labels only. Every screen still uses the code, method and horizon. A missing name leaves the code visible.
 
 The local research refresh writes `V1/state/daily_screen/qualified-YYYY-MM-DD.csv` after both horizons are available. GitHub's `V1-reports` artifact includes the combined CSV and a `name_cn` column in the exported copies of `latest.csv` and `alerts.csv` for both horizons. The original inputs and prospective records are preserved. The previous-close comparison is blank when the runner has no previous archive.
