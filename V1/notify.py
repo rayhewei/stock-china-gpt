@@ -1,12 +1,14 @@
 """Slack API or incoming webhook. Check mode never sends a message."""
 import csv
 from datetime import datetime, timezone, timedelta
+from html import escape
 import json
 import os
 from pathlib import Path
 import re
 from urllib.request import Request, urlopen
 from alert_policy import STANDARD_MIN, sample_gate
+from ticker_names import load_names
 
 
 def history(row):
@@ -19,9 +21,20 @@ def history(row):
     return f"Historical wins {wins}/{n} ({wins/n:.2%}){note}"
 
 
-def signal_line(row):
+def _ticker_label(row, names):
+    code = row['code']
+    if names is None:
+        names = load_names(Path(__file__).resolve().parent)
+    name = names.get(code) or row.get('name_cn')
+    if not isinstance(name, str) or not name.strip():
+        return code
+    # Keep the short name on one line and escape Slack's link/mention delimiters.
+    return f"{code} {escape(' '.join(name.split()), quote=False)}"
+
+
+def signal_line(row, names=None):
     result = history(row)
-    return f"{row['code']} {row['method']} 收盘 {row['close']}，{result}"
+    return f"{_ticker_label(row, names)} {row['method']} 收盘 {row['close']}，{result}"
 
 
 def ticker_batches(rows):
@@ -35,17 +48,19 @@ def ticker_batches(rows):
         methods[method] = row
 
     # Keep each ticker intact, including when its methods straddle a batch boundary.
+    names = load_names(Path(__file__).resolve().parent) if groups else {}
     batch = []
     count = 0
-    for code, (close, methods) in groups.items():
+    for close, methods in groups.values():
         if batch and count + len(methods) > 30:
             yield batch
             batch = []
             count = 0
+        first = next(iter(methods.values()))
         if len(methods) == 1:
-            batch.append(signal_line(next(iter(methods.values()))))
+            batch.append(signal_line(first, names))
         else:
-            batch.append(f"{code} 收盘 {close}，{len(methods)} 种方法同向，分别统计")
+            batch.append(f"{_ticker_label(first, names)} 收盘 {close}，{len(methods)} 种方法同向，分别统计")
             batch.extend(f"  • {method}，{history(row)}" for method, row in methods.items())
         count += len(methods)
     if batch:
@@ -88,7 +103,7 @@ def main(ten=False):
     if os.getenv('MODE')!='daily':
         return
     today = str(datetime.now(timezone(timedelta(hours=8))).date())
-    with (out/'alerts.csv').open() as f:
+    with (out/'alerts.csv').open(encoding='utf-8-sig', newline='') as f:
         rows = [r for r in csv.DictReader(f) if r['date']==today and r['alert']=='True']
     # Validate all rows before the first post, including later batches.
     heading = f"V1 {today} · {horizon}个交易日 · 涨幅 >{threshold}%"

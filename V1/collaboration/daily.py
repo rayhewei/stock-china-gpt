@@ -6,6 +6,7 @@ import json
 import re
 
 from alert_policy import sample_gate
+from ticker_names import load_names
 
 
 ZONE = timezone(timedelta(hours=8))
@@ -107,7 +108,13 @@ def _group(records):
     return groups
 
 
-def _horizon(h,panel):
+def _ticker(code,names):
+    name = names.get(code)
+    label = f' <span class="daily-name" lang="zh-Hans">{escape(name)}</span>' if name else ''
+    return escape(code)+label
+
+
+def _horizon(h,panel,names):
     qualified = panel['qualified']
     tickers = _group(qualified or {})
     signals = _group(panel['signals'])
@@ -121,14 +128,14 @@ def _horizon(h,panel):
         def chip(code,rows):
             title = ' · '.join(f"{row['method']} {_wins(row)}" for row in rows)
             return (f'<span class="{"triggered" if code in signals else ""}" title="{escape(title)}">'
-                    f'{escape(code)}</span>')
+                    f'{_ticker(code,names)}</span>')
         html.append('<div class="daily-codes">'+''.join(chip(*item) for item in tickers.items())+'</div>')
         html.append(f"""<details id="daily-methods-{h}"><summary>Methods &amp; historical wins
             <span>{panel['coverage']}</span></summary><div class="scroll">
             <table><thead><tr><th>Ticker</th><th>Method</th><th>Historical wins</th></tr></thead><tbody>""")
         for code,rows in tickers.items():
             for row in rows:
-                html.append(f"<tr><td>{escape(code)}</td><td>{escape(row['method'])}</td><td>{_wins(row)}</td></tr>")
+                html.append(f"<tr><td>{_ticker(code,names)}</td><td>{escape(row['method'])}</td><td>{_wins(row)}</td></tr>")
         html.append('</tbody></table></div></details>')
     elif qualified is not None:
         html.append('<p>No released method met the historical requirement.</p>')
@@ -139,7 +146,7 @@ def _horizon(h,panel):
     return ''.join(html)+'</div>'
 
 
-def _signals(day,panels,prior):
+def _signals(day,panels,prior,names):
     cards = []
     for h in HORIZONS:
         for code,rows in _group(panels[h]['signals']).items():
@@ -148,7 +155,7 @@ def _signals(day,panels,prior):
                 status = 'Confirmed' if row.get('confirmed') else 'Delivery unverified'
                 methods.append(f"""<div>{escape(row['method'])} · {_wins(row)}
                     <span class="{'verified' if row.get('confirmed') else ''}">{status}</span></div>""")
-            cards.append(f"""<div class="daily-alert"><strong>{escape(code)}</strong>
+            cards.append(f"""<div class="daily-alert"><strong>{_ticker(code,names)}</strong>
                 <small>{h}D &gt;{h+5}%</small>{''.join(methods)}</div>""")
     if not cards:
         return ''
@@ -175,16 +182,17 @@ def render(root,selected='',today=None):
             <select aria-label="Shanghai market close" id="daily-date">{''.join(options)}</select></div>"""]
     if not current:
         return html[0]+'<p>Waiting for the first completed market screen.</p>'
+    names = load_names(root)
     panels = {h:_panel(state,current,h,receipts) for h in HORIZONS}
-    html.append('<div class="daily-grid">'+''.join(_horizon(h,panels[h]) for h in HORIZONS)+'</div>')
+    html.append('<div class="daily-grid">'+''.join(_horizon(h,panels[h],names) for h in HORIZONS)+'</div>')
     if any(p['signals'] for p in panels.values()):
-        html.append(_signals(current,panels,False))
+        html.append(_signals(current,panels,False,names))
     elif not selected:
         # Bound the historical search. Older closes remain available in the selector.
         for day in days[1:31]:
             prior = {h:_panel(state,day,h,receipts) for h in HORIZONS}
             if any(p['signals'] for p in prior.values()):
-                html.append(_signals(day,prior,True))
+                html.append(_signals(day,prior,True,names))
                 break
     html.append("""<p class="daily-note">Shanghai close · Qualified by ticker and method over 365 days.
                 Slack signals count distinct tickers per target. Only receipts confirm delivery.</p>""")

@@ -60,10 +60,14 @@ jobs:
       - name: Score generative research models
         continue-on-error: true
         run: python V1/gpt_eval.py
+      - name: Include Chinese ticker names in V1 reports
+        id: named_reports
+        continue-on-error: true
+        run: python V1/qualified_report.py
       - uses: actions/upload-artifact@v4
         with:
           name: V1-reports
-          path: V1/out/
+          path: ${{ steps.named_reports.outcome == 'success' && 'V1/state/named_reports/' || 'V1/out/' }}
       - if: env.MODE == 'daily' && fromJSON(steps.summary.outputs.count) > 0
         run: python V1/notify.py
         env:

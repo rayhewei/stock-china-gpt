@@ -111,4 +111,6 @@ def capture(root,horizon,revision=None):
     path = root/'state'/'daily_screen'/str(horizon)/(data['asof']+'.json')
     if freeze(path,data)!=data:
         raise ValueError('Daily screen differs from its archived close')
+    from qualified_report import archived
+    archived(root,data['asof'])
     return data

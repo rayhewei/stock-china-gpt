@@ -49,6 +49,12 @@ check 只在本机生成报告。nightly 还会修改模型登记文件 registry
 
 ## Daily dashboard
 
+The dashboard, downloadable daily reports and Slack alerts display the Chinese stock abbreviation next to the exchange-prefixed code. For example, `SZ002642 荣联科技` appears once in an alert, with a separate historical record for each qualifying method. Names are display labels only. Every screen still uses the code, method and horizon. A missing name leaves the code visible.
+
+The local research refresh writes `V1/state/daily_screen/qualified-YYYY-MM-DD.csv` after both horizons are available. GitHub's `V1-reports` artifact includes the combined CSV and a `name_cn` column in the exported copies of `latest.csv` and `alerts.csv` for both horizons. The original inputs and prospective records are preserved. The previous-close comparison is blank when the runner has no previous archive.
+
+The shared name directory in `V1/ticker_names.csv` uses the December 23, 2026 CNINFO A-share list and the codes in `StockTicker.txt`. Labels reflect that directory, including when displaying older closes. To update for renames or new listings, run `python V1/ticker_names.py StockData/universe/YYYY-MM-DD/cninfo.json` with the new local snapshot and include the generated directory in the next deployment. The builder checks for missing and ambiguous mappings before writing.
+
 The [local dashboard](http://127.0.0.1:8765/?view=supervisor) displays the latest Shanghai close above every view. The panel refreshes every 60 seconds while visible and when you return to the tab. Select a date to keep an earlier close on screen, or select **Latest** to follow new closes. Expand **Methods & historical wins** for the separate records behind each ticker.
 
 Each target counts distinct historically qualified tickers with an active, unpaused method. Qualification uses completed calls issued over the rolling 365 days for that ticker, method and horizon. It requires at least ten calls with precision strictly above 90% or at least three with every call correct. A ticker counts as a Slack signal when a qualified method also fires on that close. A confirmed receipt establishes delivery. Without a local receipt the board shows **Delivery unverified**. Opening or refreshing the board cannot send a Slack message.

@@ -17,7 +17,9 @@
 .daily-kpis b{font-size:20px;color:#142f38;margin-right:2px;vertical-align:-1px}
 .daily-kpis .has-signals,.daily-kpis .has-signals b{color:#00705a}
 .daily-codes{display:grid;grid-template-columns:repeat(auto-fill,minmax(68px,1fr));gap:5px 4px;margin:12px 0}
-.daily-codes span{font:600 12px/22px Consolas,monospace;background:#f1f5f6;text-align:center;color:#335361;border-radius:4px}
+.daily-codes>span{font:600 12px/17px Consolas,monospace;background:#f1f5f6;text-align:center;color:#335361;border-radius:4px;padding:3px 1px;align-content:center}
+.daily-name{font:500 13px/18px "Microsoft YaHei","PingFang SC",sans-serif;overflow-wrap:anywhere}
+.daily-codes .daily-name{display:block}
 .daily-codes .triggered{background:#c6f0df;color:#005e4b}
 .daily-target details{margin-top:auto}
 .daily-target summary{font-size:13px;font-weight:600;color:#006e66;cursor:pointer}
@@ -29,13 +31,15 @@
 .daily-recent h3{font-size:15px;margin:14px 0 8px}
 .daily-recent time{font-weight:500;color:#526b76;margin-left:6px;font-size:13px}
 .daily-alerts{grid-template-columns:repeat(auto-fit,minmax(min(216px,100%),1fr));gap:10px}
-.daily-alert{background:#fff;border:1px solid #d6e2e4;border-left:3px solid #14786b;border-radius:7px;padding:9px 14px;overflow-wrap:anywhere}
+.daily-alert{display:flex;align-content:start;align-items:baseline;flex-wrap:wrap;gap:2px 8px;background:#fff;border:1px solid #d6e2e4;border-left:3px solid #14786b;border-radius:7px;padding:9px 14px;overflow-wrap:anywhere}
 .daily-alert strong{font:700 15px Consolas,monospace}
-.daily-alert small{float:right;letter-spacing:.3px}
+.daily-alert .daily-name{display:inline-block;font-size:14px;font-weight:600}
+.daily-alert small{margin-left:auto;letter-spacing:.3px}
+.daily-alert div{flex:0 0 100%}
 .daily-alert div,.daily-note{font-size:12px;color:#536d79}
 .daily-alert div span{display:block;color:#885811;font-weight:600}
 .daily-alert div .verified{color:#006e66}
 .daily-note{margin:9px 0 0}
 @media(max-width:990px){.daily-kpis{gap:5px 14px}.daily-kpis strong{width:100%}}
 @media(max-width:780px){#daily-screen{margin:16px 14px 6px;width:auto}.daily-grid{grid-template-columns:1fr;gap:10px}.daily-target{padding:12px 14px}.daily-title{gap:8px}.daily-title h2{font-size:19px}.daily-refresh{font-size:12px}.daily-kpis strong{width:auto}.daily-title select{font-size:12px}}
-@media(max-width:520px){.daily-title h2{width:100%}.daily-title select{margin-left:auto}.daily-kpis strong{width:100%}.daily-target summary span{float:none;display:block;margin-left:14px}.daily-codes{grid-template-columns:repeat(auto-fill,minmax(64px,1fr))}.daily-alerts{grid-template-columns:repeat(2,minmax(0,1fr))}.daily-alert{padding:8px}.daily-alert small{float:none;display:block}.daily-codes span{font-size:11px}}
+@media(max-width:520px){.daily-title h2{width:100%}.daily-title select{margin-left:auto}.daily-kpis strong{width:100%}.daily-target summary span{float:none;display:block;margin-left:14px}.daily-codes{grid-template-columns:repeat(auto-fill,minmax(64px,1fr))}.daily-alerts{grid-template-columns:repeat(2,minmax(0,1fr))}.daily-alert{padding:8px}.daily-alert small{width:100%}.daily-codes>span{font-size:11px}.daily-target td .daily-name{display:block}}

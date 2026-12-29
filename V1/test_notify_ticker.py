@@ -22,18 +22,52 @@ class TickerNotifications(unittest.TestCase):
         clock = self.enterContext(patch.object(notify, 'datetime'))
         clock.now.return_value.date.return_value = self.today
 
-    def report(self, rows, ten=False):
+    def report(self, rows, ten=False, with_names=False):
         folder = self.root/'out'
         if ten:
             folder /= '10d15'
         folder.mkdir(parents=True, exist_ok=True)
-        with (folder/'alerts.csv').open('w', newline='') as f:
+        with (folder/'alerts.csv').open('w', newline='', encoding='utf-8-sig') as f:
             writer = csv.writer(f)
-            writer.writerow(['date','alert','code','method','close','wins','n'])
+            fields = ['date','alert','code','method','close','wins','n']
+            writer.writerow(fields + (['name_cn'] if with_names else []))
             writer.writerows(rows)
 
     def messages(self):
         return [json.loads(call.args[0].data)['text'] for call in self.send.call_args_list]
+
+    def test_chinese_names_once_per_ticker_on_both_horizons(self):
+        names = {'AAA':'甲方科技', 'BBB':'*ST乙方'}
+        with patch.object(notify, 'load_names', return_value=names) as lookup:
+            for ten in (False, True):
+                self.report([[self.today,True,'AAA','pullback',10,3,3,'旧名'],
+                             [self.today,True,'AAA','reversal',10,5,5,'旧名'],
+                             [self.today,True,'BBB','breakout',20,11,12,'']],
+                            ten=ten, with_names=True)
+                notify.main(ten)
+                lookup.assert_called_once_with(self.root.resolve())
+                lookup.reset_mock()
+        five, ten = self.messages()
+        self.assertIn('5个交易日', five)
+        self.assertIn('10个交易日', ten)
+        for message in (five, ten):
+            self.assertIn('AAA 甲方科技 收盘 10，2 种方法同向', message)
+            self.assertEqual(message.count('甲方科技'), 1)
+            self.assertNotIn('旧名', message)
+            self.assertIn('pullback，Historical wins 3/3', message)
+            self.assertIn('reversal，Historical wins 5/5', message)
+            self.assertIn('BBB *ST乙方 breakout 收盘 20，Historical wins 11/12', message)
+
+    def test_report_name_fallback_escaping_and_missing_names(self):
+        self.report([[self.today,True,'AAA','breakout',10,3,3,'甲&乙\n<!channel>'],
+                     [self.today,True,'BBB','pullback',12,4,4,' ']], with_names=True)
+        with patch.object(notify, 'load_names', return_value={}):
+            notify.main()
+        message, = self.messages()
+        self.assertIn('AAA 甲&amp;乙 &lt;!channel&gt; breakout 收盘 10', message)
+        self.assertNotIn('<!channel>', message)
+        self.assertEqual(len(message.splitlines()), 3)
+        self.assertIn('BBB pullback 收盘 12', message)
 
     def test_one_ticker_separate_histories_and_horizons(self):
         first = [self.today,True,'AAA','breakout',10,3,3]

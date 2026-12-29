@@ -108,3 +108,23 @@ class DailyScreen(unittest.TestCase):
             with self.assertRaises(ValueError):
                 daily_screen.build(self.root,10,'main')
             self.assertEqual(git.call_count,1)
+
+    def test_artifact_includes_named_files_without_modifying_inputs(self):
+        import qualified_report
+        (self.root/'ticker_names.csv').write_text(
+            'code,name_cn\nSH600000,浦发银行\nSZ000001,平安银行\n',encoding='utf8')
+        for h in (5,10):
+            self.reports(horizon=h)
+        original = (self.root/'out'/'alerts.csv').read_bytes()
+        dest = qualified_report.publish_artifact(self.root)
+        for folder in [dest,dest/'10d15']:
+            for filename in ('alerts.csv','latest.csv'):
+                with (folder/filename).open(encoding='utf-8-sig',newline='') as f:
+                    first = next(csv.DictReader(f))
+                    self.assertEqual(first['name_cn'],'浦发银行')
+        with (dest/f'qualified-{self.day}.csv').open(encoding='utf-8-sig',newline='') as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows),6)
+        self.assertTrue(all(r['Chinese name (中文简称)'] for r in rows))
+        self.assertEqual(original,(self.root/'out'/'alerts.csv').read_bytes())
+        self.assertEqual(len(daily_screen.build(self.root,10)['signals']),2)

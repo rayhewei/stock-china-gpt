@@ -48,6 +48,28 @@ class DailyDashboard(unittest.TestCase):
         self.assertIn('Delivery unverified',html)
         self.assertNotIn('>Confirmed<',html)
 
+    def test_chinese_names_on_chips_methods_and_grouped_signals(self):
+        self.archive(qualified=[self.one,self.two],signals=[self.one,self.two])
+        with patch.object(daily,'load_names',return_value={'SH600000':'浦发银行'}) as names:
+            html = daily.render(self.root)
+        names.assert_called_once_with(self.root)
+        label = 'SH600000 <span class="daily-name" lang="zh-Hans">浦发银行</span>'
+        self.assertEqual(html.count(label),4)  # One chip, two method rows, one grouped card.
+        self.assertIn('<td>'+label+'</td>',html)
+        self.assertIn('<strong>'+label+'</strong>',html)
+        self.assertIn('<b>1</b> Slack signals',html)
+
+    def test_names_are_escaped_and_missing_names_preserve_codes(self):
+        self.archive(qualified=[self.one])
+        self.receipt(10,'2025-02-11')
+        with patch.object(daily,'load_names',return_value={'SZ002045':'示例 <img src=x> & A'}):
+            html = daily.render(self.root)
+        self.assertIn('<td>SH600000</td>',html)
+        self.assertIn('SZ002045',html)
+        self.assertIn('示例 &lt;img src=x&gt; &amp; A',html)
+        self.assertNotIn('<img',html)
+        self.assertIn('>Confirmed<',html)
+
     def test_recent_receipt_does_not_become_a_current_signal(self):
         self.archive()
         self.receipt(10,'2025-02-11')
