@@ -100,11 +100,9 @@ def _request(url, bearer, body=None):
         conn.close()
 
 
-def publish(folder, env):
-    body = _from_reports(folder, env.get('V1_DELIVERED', '').split(','))
+def _ingest(body, env):
+    """Use a fresh GitHub identity scoped to this exact request on each attempt."""
     digest = sha256(body).hexdigest()
-    if digest != env['V1_DIGEST']:
-        raise ValueError('Report differs from the validated monitor snapshot')
     url = urlsplit(env['ACTIONS_ID_TOKEN_REQUEST_URL'])
     if (url.scheme != 'https' or url.port not in (443, None) or url.username is not None
             or not (url.hostname or '').endswith('.actions.githubusercontent.com')
@@ -115,27 +113,46 @@ def publish(folder, env):
     for attempt in range(3):
         try:
             token = _request(url, env['ACTIONS_ID_TOKEN_REQUEST_TOKEN'])['value']
-            result = _request(urlsplit(ENDPOINT), token, body)
-            if result.get('state') not in ('saved', 'unchanged'):
-                raise ValueError('Ingest not acknowledged')
-            print('Dashboard update accepted.')
-            return
+            return _request(urlsplit(ENDPOINT), token, body)
         except (OSError, HTTPException):
             if attempt == 2:
                 raise
             time.sleep(2 ** attempt)
 
 
+def probe(env):
+    result = _ingest(_encode({'action': 'probe'}), env)
+    if result not in ({'state': 'due'}, {'state': 'current'}):
+        raise ValueError('Unexpected dashboard probe response')
+    due = result['state'] == 'due'
+    with open(env['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+        print('due=true' if due else 'due=false', file=output)
+    print('Dashboard refresh due.' if due else 'No dashboard refresh due.')
+
+
+def publish(folder, env):
+    body = _from_reports(folder, env.get('V1_DELIVERED', '').split(','))
+    if sha256(body).hexdigest() != env['V1_DIGEST']:
+        raise ValueError('Report differs from the validated monitor snapshot')
+    result = _ingest(body, env)
+    if result.get('state') not in ('saved', 'unchanged'):
+        raise ValueError('Ingest not acknowledged')
+    print('Dashboard update accepted.')
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
+    commands.add_parser('probe', help='Check whether the dashboard needs a fresh close.')
     commands.add_parser('prepare', help='Validate today’s screen and export the digest to GitHub.')
     commands.add_parser('publish', help='Check and send an existing report.').add_argument('folder', type=Path)
     args = parser.parse_args(argv)
     try:
         if not _trusted(os.environ):
             raise ValueError('Untrusted workflow')
-        if args.command == 'prepare':
+        if args.command == 'probe':
+            probe(os.environ)
+        elif args.command == 'prepare':
             prepare(os.environ)
         else:
             publish(args.folder, os.environ)

@@ -4,17 +4,38 @@ on:
     inputs:
       mode:
         type: choice
-        options: [check, daily, nightly, slack-check]
+        options: [check, daily, nightly, slack-check, dashboard-refresh]
         default: check
   schedule:
     - cron: '38 7 * * 1-5'
     - cron: '18 14 * * *'
+    - cron: '23 */2 * * *'
 permissions:
   contents: write
 concurrency:
-  group: stock-v1
+  # Dashboard checks must never replace a queued daily or nightly run.
+  group: ${{ (github.event.schedule == '23 */2 * * *' || inputs.mode == 'dashboard-refresh') && 'stock-v1-dashboard' || 'stock-v1' }}
   cancel-in-progress: false
 jobs:
+  dashboard_probe:
+    if: github.event.schedule == '23 */2 * * *' || inputs.mode == 'dashboard-refresh'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      due: ${{ steps.probe.outputs.due }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /V1/online_publish.py
+      - id: probe
+        name: Check for a missing Shanghai close
+        run: python3 -I V1/online_publish.py probe
+
   slack-check:
     if: inputs.mode == 'slack-check'
     runs-on: ubuntu-latest
@@ -29,7 +50,11 @@ jobs:
           SLACK_TEAM: ${{ vars.SLACK_TEAM }}
           MODE: check
   monitor:
-    if: inputs.mode != 'slack-check'
+    needs: dashboard_probe
+    if: >-
+      always() && !cancelled() && inputs.mode != 'slack-check' &&
+      (needs.dashboard_probe.result == 'skipped' ||
+       (needs.dashboard_probe.result == 'success' && needs.dashboard_probe.outputs.due == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 40
     outputs:
@@ -37,7 +62,10 @@ jobs:
       delivered: ${{ steps.dashboard.outputs.delivered }}
     env:
       OPENBLAS_NUM_THREADS: '1'
-      MODE: ${{ inputs.mode || (github.event.schedule == '18 14 * * *' && 'nightly' || 'daily') }}
+      MODE: >-
+        ${{ inputs.mode == 'dashboard-refresh' && 'check' || inputs.mode ||
+            github.event.schedule == '38 7 * * 1-5' && 'daily' ||
+            github.event.schedule == '18 14 * * *' && 'nightly' || 'check' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -58,9 +86,11 @@ jobs:
           echo "count=$(jq .alerts V1/out/summary.json)" >> "$GITHUB_OUTPUT"
           echo "ten=$(jq .alerts V1/out/10d15/summary.json)" >> "$GITHUB_OUTPUT"
       - name: Compare regimes, peers and selective abstention
+        if: needs.dashboard_probe.result == 'skipped'
         continue-on-error: true
         run: python V1/context_study.py
       - name: Score generative research models
+        if: needs.dashboard_probe.result == 'skipped'
         continue-on-error: true
         run: python V1/gpt_eval.py
       - name: Include Chinese ticker names in V1 reports

@@ -79,9 +79,7 @@ class PublisherTests(unittest.TestCase):
         reply.read.return_value = json.dumps(data).encode()
         return reply
 
-    def deliver(self):
-        self.http.getresponse.side_effect = [self.response(value='SECRET.jwt.token'), self.response(state='saved')]
-        self.assertEqual(publisher.main(self.publisher_args), 0)
+    def authenticated_body(self):
         get, post = self.http.request.call_args_list
         verb, path, data, headers = get.args
         self.assertEqual((verb, data, headers['Authorization']), ('GET', None, 'Bearer SECRET-runner'))
@@ -92,9 +90,41 @@ class PublisherTests(unittest.TestCase):
         self.assertEqual(self.connection.call_args.args[0], urlsplit(publisher.ENDPOINT).hostname)
         self.assertEqual(parse_qs(urlsplit(path).query), {
             'api-version': ['2.0'], 'audience': [publisher.ENDPOINT+'#'+sha256(body).hexdigest()]})
-        self.assertEqual(sha256(body).hexdigest(), self.env['V1_DIGEST'])
         self.assertNotIn(b'SECRET', body)
+        return body
+
+    def deliver(self):
+        self.http.getresponse.side_effect = [self.response(value='SECRET.jwt.token'), self.response(state='saved')]
+        self.assertEqual(publisher.main(self.publisher_args), 0)
+        body = self.authenticated_body()
+        self.assertEqual(sha256(body).hexdigest(), self.env['V1_DIGEST'])
         return json.loads(body)
+
+    def test_probe_uses_a_bound_identity_and_only_outputs_due(self):
+        for state in ('due', 'current'):
+            with self.subTest(state=state):
+                self.http.reset_mock()
+                self.output.write_text('prior=kept\n')
+                self.http.getresponse.side_effect = [
+                    self.response(value='SECRET.jwt.token'), self.response(state=state)]
+                self.assertEqual(publisher.main(['probe']), 0)
+                self.assertEqual(self.authenticated_body(), b'{"action":"probe"}')
+                self.assertEqual(self.output.read_text().splitlines(),
+                                 ['prior=kept', 'due=true' if state == 'due' else 'due=false'])
+
+    def test_probe_rejects_invalid_response_without_output(self):
+        for reply in (self.response(307), self.response(403), self.response(),
+                      self.response(state='saved'), self.response(state='due', other='SECRET'),
+                      self.response(state='due\nSECRET=true')):
+            self.http.getresponse.side_effect = [self.response(value='SECRET.jwt.token'), reply]
+            self.assertEqual(publisher.main(['probe']), 1)
+            self.assertFalse(self.output.exists())
+
+    def test_probe_rejects_untrusted_ref_before_authentication(self):
+        self.env['GITHUB_REF'] = 'refs/heads/dev'
+        self.assertEqual(publisher.main(['probe']), 1)
+        self.connection.assert_not_called()
+        self.assertFalse(self.output.exists())
 
     def test_exact_utf8_body_and_only_successful_daily_batch_confirmed(self):
         self.prepare()
