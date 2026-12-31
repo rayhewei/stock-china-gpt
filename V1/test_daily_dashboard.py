@@ -1,5 +1,6 @@
 """Daily dashboard tests use only temporary close records and a loopback HTTP server."""
 from contextlib import closing
+from datetime import date,timedelta
 from http.client import HTTPConnection
 import json
 from pathlib import Path
@@ -111,6 +112,59 @@ class DailyDashboard(unittest.TestCase):
         self.assertIn('&lt;script&gt;',html)
         self.assertNotIn('<script>',html)
         self.assertEqual(html.count('Delivery unverified'),2)
+
+    def test_per_hit_changes_use_the_frozen_method_and_settlement(self):
+        stock = self.root/'StockData'
+        stock.mkdir()
+        self.root = self.root/'V1'
+        self.state = self.root/'state'
+        out = self.root/'out'
+        out.mkdir(parents=True)
+        dates = [date.fromisoformat(self.day)-timedelta(days=i) for i in range(35)]
+        days = [d.isoformat() for d in dates if d.weekday()<5][:21][::-1]
+        (out/'summary.json').write_text(json.dumps(dict(asof=self.day)))
+        (out/'calendar.json').write_text(json.dumps(days))
+        prices = ['date,open,high,low,close,volume']
+        for i,d in enumerate(days):
+            high = {1:15,2:11.25,3:11.75}.get(i%5,10.5)
+            prices.append(f'{d},10,{high},9,10,50')
+        (stock/'SZ002045.csv').write_text('\n'.join(prices))
+        events = ['code,method,date,close,status,entry,end,hit,first_hit,peak_return']
+        for i in range(0,20,5):
+            events.append(f'SZ002045,reversal,{days[i]},10,hit,10,{days[i+5]},1,{days[i+2]},0.175')
+        (out/'signals.csv').write_text('\n'.join(events))
+        row = dict(code='SZ002045',method='reversal',wins=4,n=4,close=10)
+        self.archive(qualified=[row],signals=[row])
+        self.receipt(5,days[15])
+        # The earlier shadow hit has no archived alert or confirmed receipt.
+        for i in (10,15):
+            self.write(f'forward/outcomes/5/{days[i]}/reversal_SZ002045.json',
+                       dict(code='SZ002045',method='reversal',date=days[i],entry=10,close=10,
+                            status='hit',hit=1,first_hit=days[i+2],end=days[i+5]))
+        with patch.object(daily,'details',wraps=daily.details) as replay:
+            html = daily.render(self.root)
+            self.assertIn('Historical hits · 4',html)
+            self.assertIn('Forward hits · 1',html)
+            self.assertIn('Current call · Awaiting settlement',html)
+            self.assertIn('Also in history',html)
+            self.assertEqual(html.count('+12.50%'),5)
+            self.assertEqual(html.count('+17.50%'),5)
+            self.assertNotIn('+50.00%',html)
+            self.assertEqual(daily.render(self.root),html)
+            replay.assert_called_once()
+            (out/'signals.csv').write_text('\n'.join(events[:-1]))
+            partial = daily.render(self.root)
+            self.assertNotIn('Historical hits ·',partial)
+            self.assertIn('Forward hits · 1',partial)
+            self.assertEqual(replay.call_count,2)
+        old = daily.render(self.root,days[15])
+        self.assertIn('Historical hits · 3',old)
+        self.assertIn('Current call · Hit',old)
+        self.assertNotIn('Also in history',old)
+        self.write(f'forward/outcomes/5/{days[15]}/reversal_SZ002045.json',
+                   dict(code='SZ002045',method='reversal',date=days[15],entry=10,close=10,
+                        status='below_threshold',hit=0,end=self.day))
+        self.assertNotIn('Forward hits ·',daily.render(self.root,days[15]))
 
     def test_live_fragment_updates_and_preserves_local_restrictions(self):
         self.archive()

@@ -57,6 +57,14 @@ The daily and nightly runs still publish their validated screens directly. The m
 
 To diagnose a stale page, inspect the V1 run’s named reports, dashboard validation and dashboard job. A missing, stale or inconsistent report leaves the previous close in place. A manual V1 run in `check` mode can refresh the current screen without sending a Slack message. The local research journals, supervisor controls and experimental work remain on the research PC.
 
+### Price changes on signal cards
+
+Each triggered ticker shows a separate record for every qualifying method and horizon. Select a hit to see its signal date, next-session opening price, first qualifying high, highest eligible high and window end. Each percentage is `100 × (high / next open − 1)`. The first high must strictly exceed the target on a positive-volume session from day 2 through day 5 or 10. The peak uses the same sellable sessions. Daily highs describe observed price moves and do not establish realized proceeds.
+
+Historical hits use the original signal’s 365-day sample. V1 checks the dates and prices against the report, including the original number of completed predictions and wins. Forward hits require a previously recorded signal and a completed window. A call can appear in both lists on a later close. The dashboard marks that overlap and keeps the counts separate. A pending call does not count as a hit or a miss. Slack delivery status is tracked separately.
+
+The dashboard job requests missing history and unsettled calls from the protected site after publishing the close. It uses the same run’s exchange calendar, signal reports and cached prices. Each history and outcome can be filled once. Later runs can retry missing evidence. The local dashboard also verifies forward results against the frozen local ledger.
+
 The dashboard, downloadable daily reports and Slack alerts display the Chinese stock abbreviation next to the exchange-prefixed code. For example, `SZ002642 荣联科技` appears once in an alert, with a separate historical record for each qualifying method. Names are display labels only. Every screen still uses the code, method and horizon. A missing name leaves the code visible.
 
 The local research refresh writes `V1/state/daily_screen/qualified-YYYY-MM-DD.csv` after both horizons are available. GitHub's `V1-reports` artifact includes the combined CSV and a `name_cn` column in the exported copies of `latest.csv` and `alerts.csv` for both horizons. The original inputs and prospective records are preserved. The previous-close comparison is blank when the runner has no previous archive.

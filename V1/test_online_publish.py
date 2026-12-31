@@ -49,6 +49,7 @@ class PublisherTests(unittest.TestCase):
         }
         self.enterContext(patch('daily_screen.build', side_effect=lambda root, h: self.screens[h]))
         self.publisher_args = ['publish', str(self.root)]
+        self.hit_args = ['hits', str(self.root), str(self.root/'StockData')]
 
     def tearDown(self):
         self.assertNotIn('SECRET', self.logs.getvalue())
@@ -79,8 +80,8 @@ class PublisherTests(unittest.TestCase):
         reply.read.return_value = json.dumps(data).encode()
         return reply
 
-    def authenticated_body(self):
-        get, post = self.http.request.call_args_list
+    def authenticated_body(self, offset=0):
+        get, post = self.http.request.call_args_list[offset:offset+2]
         verb, path, data, headers = get.args
         self.assertEqual((verb, data, headers['Authorization']), ('GET', None, 'Bearer SECRET-runner'))
         self.assertNotIn('SECRET', path)
@@ -125,6 +126,75 @@ class PublisherTests(unittest.TestCase):
         self.assertEqual(publisher.main(['probe']), 1)
         self.connection.assert_not_called()
         self.assertFalse(self.output.exists())
+
+    def hit_replies(self, *replies):
+        self.http.getresponse.side_effect = [
+            reply for data in replies
+            for reply in (self.response(value='SECRET.jwt.token'), self.response(**data))]
+
+    def test_hit_batches_bound_to_authenticated_request_and_limited_by_record_count(self):
+        self.prepare()
+        request = dict(self.screens[5]['signals'][0], day=self.day, horizon=5,
+                       needHistory=True, needOutcome=True)
+        records = [dict(code='SZ002642', i=i) for i in range(26)]
+        self.hit_replies(dict(asof=self.day, requests=[request]), dict(state='saved'), dict(state='unchanged'))
+        with patch.object(publisher, '_details', return_value=records) as details:
+            self.assertEqual(publisher.main(self.hit_args), 0)
+            details.assert_called_once_with(self.root, self.root/'StockData', [request], self.day)
+        self.assertEqual(self.http.request.call_count, 6)
+        self.assertEqual(self.authenticated_body(), b'{"action":"hit-requests"}')
+        for offset, expected in ((2, records[:25]), (4, records[25:])):
+            self.assertEqual(json.loads(self.authenticated_body(offset)),
+                             dict(action='hit-details', asof=self.day, records=expected))
+
+    def test_hit_body_limit_measures_utf8_envelope_and_rejects_oversized_record(self):
+        row = dict(text='股'*110_000)
+        bodies = list(publisher._detail_bodies([row, row], self.day))
+        self.assertEqual(len(bodies), 2)
+        self.assertTrue(all(len(body) <= 650_000 for body in bodies))
+        with self.assertRaises(ValueError):
+            list(publisher._detail_bodies([dict(text='A'*650_000)], self.day))
+
+    def test_hits_skip_empty_requests_and_empty_calculations(self):
+        self.prepare()
+        with patch.object(publisher, '_details', return_value=[]) as calculator:
+            self.hit_replies(dict(asof=self.day, requests=[]))
+            self.assertEqual(publisher.main(self.hit_args), 0)
+            calculator.assert_not_called()
+            self.hit_replies(dict(asof=self.day, requests=[{}]))
+            self.assertEqual(publisher.main(self.hit_args), 0)
+            calculator.assert_called_once()
+            self.assertEqual(self.http.request.call_count, 4)
+
+    def test_hits_verify_identity_dates_and_digest_before_calculation(self):
+        self.prepare()
+        for key, value in (('GITHUB_REF', 'refs/heads/dev'), ('V1_DELIVERED', '5'), ('V1_DIGEST', 'wrong')):
+            with patch.dict(self.env, {key: value}):
+                self.assertEqual(publisher.main(self.hit_args), 1)
+        self.connection.assert_not_called()
+        with patch.object(publisher, '_details') as calculator:
+            for reply in (dict(asof='2026-12-28', requests=[{}]), dict(asof=self.day, requests='SECRET')):
+                self.hit_replies(reply)
+                self.assertEqual(publisher.main(self.hit_args), 1)
+            calculator.assert_not_called()
+        (self.root/'summary.json').write_text('{"asof":"2026-12-28","horizon":5}')
+        self.connection.reset_mock()
+        self.assertEqual(publisher.main(self.hit_args), 1)
+        self.connection.assert_not_called()
+
+    def test_hits_fail_closed_on_invalid_acknowledgement(self):
+        self.prepare()
+        self.hit_replies(dict(asof=self.day, requests=[{}]), dict(state='SECRET'))
+        with patch.object(publisher, '_details', return_value=[dict(code='SZ002642')]):
+            self.assertEqual(publisher.main(self.hit_args), 1)
+
+    def test_hit_calculator_loaded_only_from_publisher_directory(self):
+        checkout = self.root/'checkout'
+        checkout.mkdir()
+        (checkout/'online_hits.py').write_text('def details(folder, stock, requests, asof): return requests')
+        (self.root/'online_hits.py').write_text('raise AssertionError("untrusted reports")')
+        with patch.object(publisher, '__file__', str(checkout/'online_publish.py')):
+            self.assertEqual(publisher._details(self.root, self.root, [dict(id=1)], self.day), [dict(id=1)])
 
     def test_exact_utf8_body_and_only_successful_daily_batch_confirmed(self):
         self.prepare()

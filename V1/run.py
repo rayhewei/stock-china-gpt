@@ -250,6 +250,8 @@ def main():
         raise RuntimeError('partial market snapshot')
     rows = evaluate_market(frames,calendar,seeds,horizon=10 if ten else 5)
     rows.to_csv(OUT/'signals.csv',index=False)
+    # Preserve the exact exchange sessions used to evaluate entries and exits.
+    (OUT/'calendar.json').write_text(json.dumps(calendar.tolist()),encoding='utf8')
     done = rows.dropna(subset=['hit']).copy()
     done[['hit','price_hit']] = done[['hit','price_hit']].astype(int)
     horizon = 10 if ten else 5

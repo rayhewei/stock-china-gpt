@@ -75,7 +75,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: StockData
-          key: bars-v1-${{ github.run_id }}
+          key: bars-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: bars-v1-
       - run: python -m unittest discover -s V1
       - run: python V1/fetch.py
@@ -153,7 +153,9 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout-cone-mode: false
-          sparse-checkout: /V1/online_publish.py
+          sparse-checkout: |
+            /V1/online_publish.py
+            /V1/online_hits.py
       - uses: actions/download-artifact@v4
         with:
           name: V1-reports
@@ -163,5 +165,16 @@ jobs:
           V1_DIGEST: ${{ needs.monitor.outputs.digest }}
           V1_DELIVERED: ${{ needs.monitor.outputs.delivered }}
         run: python3 -I V1/online_publish.py publish "$RUNNER_TEMP/v1-reports"
+      - name: Restore only the prices used by this monitor run
+        uses: actions/cache/restore@v4
+        with:
+          path: StockData
+          key: bars-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - name: Attach historical hits and settle previously issued signals
+        env:
+          V1_DIGEST: ${{ needs.monitor.outputs.digest }}
+          V1_DELIVERED: ${{ needs.monitor.outputs.delivered }}
+        run: python3 -I V1/online_publish.py hits "$RUNNER_TEMP/v1-reports" StockData
 
 

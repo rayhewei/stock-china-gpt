@@ -4,6 +4,7 @@ import csv
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from http.client import HTTPSConnection, HTTPException
+from importlib.util import module_from_spec, spec_from_file_location
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,8 @@ ENDPOINT = 'https://stockchina-v1.open-mole-5662.chatgpt.site/api/ingest'
 REPOSITORY = 'rayhewei/stock-china-gpt'
 WORKFLOW = REPOSITORY+'/.github/workflows/v1.yml@refs/heads/main'
 HORIZONS = (5, 10)
+MAX_DETAIL_BYTES = 650_000
+MAX_DETAIL_RECORDS = 25
 
 
 def _trusted(env):
@@ -95,7 +98,12 @@ def _request(url, bearer, body=None):
             raise OSError('Temporary service failure')
         if not 200 <= response.status < 300:
             raise ValueError('Request rejected')
-        return json.loads(response.read(65536))
+        # A backlog of pending alerts can exceed the small OIDC response limit.
+        limit = 2_000_000 if body is not None else 65_536
+        raw = response.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError('Response too large')
+        return json.loads(raw)
     finally:
         conn.close()
 
@@ -130,14 +138,69 @@ def probe(env):
     print('Dashboard refresh due.' if due else 'No dashboard refresh due.')
 
 
-def publish(folder, env):
+def _verified_report(folder, env):
     body = _from_reports(folder, env.get('V1_DELIVERED', '').split(','))
     if sha256(body).hexdigest() != env['V1_DIGEST']:
         raise ValueError('Report differs from the validated monitor snapshot')
-    result = _ingest(body, env)
+    return body
+
+
+def publish(folder, env):
+    result = _ingest(_verified_report(folder, env), env)
     if result.get('state') not in ('saved', 'unchanged'):
         raise ValueError('Ingest not acknowledged')
     print('Dashboard update accepted.')
+
+
+def _details(folder, stock, requests, asof):
+    # Isolated Python excludes the checkout from sys.path. Load just the trusted
+    # sibling, never code from a downloaded report or the market-data directory.
+    path = Path(__file__).resolve().with_name('online_hits.py')
+    if not path.is_file() or path.is_symlink():
+        raise ValueError('Missing hit calculator')
+    spec = spec_from_file_location('_v1_online_hits', path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.details(folder, stock, requests, asof)
+
+
+def _detail_bodies(records, asof):
+    """Bound each signed UTF-8 request, including the envelope and separators."""
+    batch = []
+    envelope = dict(action='hit-details', asof=asof, records=batch)
+    empty = size = len(_encode(envelope))
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError('Invalid hit record')
+        length = len(_encode(record))
+        if empty + length > MAX_DETAIL_BYTES:
+            raise ValueError('Oversized hit record')
+        if len(batch) == MAX_DETAIL_RECORDS or size + length + bool(batch) > MAX_DETAIL_BYTES:
+            yield _encode(envelope)
+            batch.clear()
+            size = empty
+        size += length + bool(batch)
+        batch.append(record)
+    if batch:
+        yield _encode(envelope)
+
+
+def hits(folder, stock, env):
+    # _from_reports checks both horizons against today's date in Shanghai.
+    day = json.loads(_verified_report(folder, env))['day']
+    response = _ingest(_encode({'action': 'hit-requests'}), env)
+    if (not isinstance(response, dict) or response.get('asof') != day
+            or not isinstance(response.get('requests'), list)):
+        raise ValueError('Invalid hit request list')
+    if response['requests']:
+        records = _details(folder, stock, response['requests'], day)
+        if not isinstance(records, list):
+            raise ValueError('Invalid hit details')
+        for body in _detail_bodies(records, day):
+            result = _ingest(body, env)
+            if result.get('state') not in ('saved', 'unchanged'):
+                raise ValueError('Hit details not acknowledged')
+    print('Dashboard hit details checked.')
 
 
 def main(argv=None):
@@ -146,6 +209,9 @@ def main(argv=None):
     commands.add_parser('probe', help='Check whether the dashboard needs a fresh close.')
     commands.add_parser('prepare', help='Validate today’s screen and export the digest to GitHub.')
     commands.add_parser('publish', help='Check and send an existing report.').add_argument('folder', type=Path)
+    detail = commands.add_parser('hits', help='Update historical and forward hit details for stored signals.')
+    detail.add_argument('folder', type=Path)
+    detail.add_argument('stock', type=Path)
     args = parser.parse_args(argv)
     try:
         if not _trusted(os.environ):
@@ -154,6 +220,8 @@ def main(argv=None):
             probe(os.environ)
         elif args.command == 'prepare':
             prepare(os.environ)
+        elif args.command == 'hits':
+            hits(args.folder, args.stock, os.environ)
         else:
             publish(args.folder, os.environ)
     except Exception:

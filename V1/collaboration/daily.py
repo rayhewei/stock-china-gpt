@@ -1,11 +1,15 @@
 """Read-only close history for the local board. Screening never proves delivery."""
 from collections import defaultdict
+import csv
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 from html import escape
 import json
+import math
 import re
 
 from alert_policy import sample_gate
+from online_hits import details
 from ticker_names import load_names
 
 
@@ -78,6 +82,8 @@ def _panel(state,day,h,receipts):
             signals = _pairs(archive['signals'])
             if any(row!=qualified.get(key) for key,row in signals.items()):
                 raise ValueError('Inconsistent screen')
+            for row in archive['signals']:
+                signals[row['code'],row['method']]['close'] = row.get('close')
             coverage = f'{count:,} / {total:,} covered'
     except (ValueError,TypeError,KeyError):
         qualified = signals = None
@@ -91,7 +97,8 @@ def _panel(state,day,h,receipts):
                         for c,ms in screened.items())):
             signals = {(c,m):dict(code=c,method=m) for c,ms in screened.items() for m in ms}
     found = dict(signals or {})
-    found.update(receipts.get((day,h),{}))
+    for key,receipt in receipts.get((day,h),{}).items():
+        found[key] = {**found.get(key,{}),**receipt}
     return dict(qualified=qualified,signals=found,complete=signals is not None,coverage=coverage)
 
 
@@ -146,22 +153,144 @@ def _horizon(h,panel,names):
     return ''.join(html)+'</div>'
 
 
-def _signals(day,panels,prior,names):
+def _version(path):
+    try:
+        stat = path.stat()
+        return stat.st_mtime_ns,stat.st_size
+    except OSError:
+        return None
+
+
+@lru_cache(maxsize=32)
+def _verified(root,asof,items,versions):
+    """Scan each signal report once per selection and source revision."""
+    requests = []
+    for day,h,code,method,close,wins,n,history,outcome in items:
+        if close is None:
+            # Legacy receipts omitted the close. Use only the observed bar on
+            # that receipt date, never the latest price or a new signal.
+            try:
+                with (root.parent/'StockData'/(code+'.csv')).open(encoding='utf-8-sig',newline='') as f:
+                    close = float(next(row['close'] for row in csv.DictReader(f) if row['date']==day))
+            except (OSError,ValueError,TypeError,KeyError,StopIteration,csv.Error):
+                continue
+        requests.append(dict(day=day,horizon=h,code=code,method=method,close=close,
+                             wins=wins,n=n,needHistory=history,needOutcome=outcome))
+    return details(root/'out',root.parent/'StockData',requests,asof)
+
+
+def _matches(result,frozen):
+    """Never promote a recomputed outcome over the immutable local ledger."""
+    if result['end']!=frozen.get('end'):
+        return False
+    if result['status']=='hit':
+        return (frozen.get('hit')==1 and frozen.get('status')=='hit'
+                and frozen.get('entry')==result['entry'] and frozen.get('first_hit')==result['firstDay'])
+    return frozen.get('hit')==0 and frozen.get('status') in {
+        'miss':('flat_or_down','below_threshold'),'missing_bar':('missing_bar',),'no_entry':('no_entry',)
+    }.get(result['status'],())
+
+
+def _evidence(root,day,panels,receipts,today):
+    state,out = root/'state',root/'out'
+    asof = _read(out/'summary.json').get('asof')
+    if not _day(asof) or not day<=asof<=today:
+        return {}
+    ledger,items = {},[]
+    for h in HORIZONS:
+        for (code,method),row in panels[h]['signals'].items():
+            if 'wins' not in row or not re.fullmatch(r'breakout|pullback|reversal|logistic|challenger_[0-9]+',method):
+                continue
+            calls = {day:row}
+            # The shadow ledger also contains unscreened experiments. Match
+            # each outcome to a frozen alert or an independently verified receipt.
+            for path in (state/'forward'/'outcomes'/str(h)).glob(f'????-??-??/{method}_{code}.json'):
+                issued = path.parent.name
+                if not _day(issued) or issued>day:
+                    continue
+                settled = _read(path)
+                if (settled.get('date'),settled.get('code'),settled.get('method'))!=(issued,code,method):
+                    continue
+                if issued!=day:
+                    prior = _panel(state,issued,h,receipts)['signals'].get((code,method),{})
+                    if 'wins' not in prior:
+                        continue
+                    calls[issued] = prior
+                ledger[issued,h,code,method] = settled
+            for issued,call in sorted(calls.items()):
+                record = ledger.get((issued,h,code,method),{})
+                close = call.get('close')
+                if close is None:
+                    close = record.get('close')
+                if close is not None and (type(close) not in (int,float) or not 0<close<math.inf):
+                    continue
+                items.append((issued,h,code,method,close,call['wins'],call['n'],issued==day,
+                              bool(record) and close==record.get('close')))
+    if not items:
+        return {}
+    paths = [out/'calendar.json',out/'signals.csv',out/'10d15'/'signals.csv']
+    paths.extend(root.parent/'StockData'/(code+'.csv') for code in sorted({i[2] for i in items}))
+    versions = tuple(map(_version,paths))
+    verified = _verified(root,asof,tuple(items),versions)
+    if versions!=tuple(map(_version,paths)):
+        return {}
+    evidence = defaultdict(dict)
+    for item in verified:
+        issued,h,code,method = (item[k] for k in ('day','horizon','code','method'))
+        group = evidence[h,code,method]
+        if 'history' in item:
+            group['history'] = item['history']
+        result = item.get('outcome')
+        if result and _matches(result,ledger.get((issued,h,code,method),{})):
+            if issued==day:
+                group['status'] = result['status']
+            if result['status']=='hit':
+                group.setdefault('forward',[]).append(result)
+    return evidence
+
+
+def _hit_rows(day,h,code,method,evidence):
+    record = evidence.get((h,code,method),{})
+    history = record.get('history',[])
+    prior = {r['day'] for r in history}
+    html = [] if history else ['Historical hit prices unavailable<br>']
+    for kind,rows in [('Historical',history),('Forward',record.get('forward',[]))]:
+        if not rows:
+            continue
+        html.append(f'<details id="daily-{kind}-{day}-{h}-{code}-{method}"><summary>{kind} hits · {len(rows)}</summary>')
+        for hit in reversed(rows):
+            entry = hit['entry']
+            note = ' · Also in history' if kind=='Forward' and hit['day'] in prior else ''
+            html.append(f"""<div>Signal {hit['day']}{note}<br>Open {hit['entryDay']} · ¥{entry:.2f}
+                <br>First hit {hit['firstDay']} · <b>{hit['firstHigh']/entry-1:+.2%}</b>
+                <br>Peak {hit['peakDay']} · <b>{hit['peakHigh']/entry-1:+.2%}</b></div>""")
+        html.append('</details>')
+    label = {'hit':'Hit','miss':'Miss','no_entry':'No entry','missing_bar':'Missing bar'}
+    html.append('Current call · '+label.get(record.get('status'),'Awaiting settlement'))
+    return ''.join(html)
+
+
+def _signals(day,panels,prior,names,root,receipts,today):
     cards = []
+    evidence = _evidence(root,day,panels,receipts,today)
     for h in HORIZONS:
         for code,rows in _group(panels[h]['signals']).items():
             methods = []
             for row in rows:
                 status = 'Confirmed' if row.get('confirmed') else 'Delivery unverified'
                 methods.append(f"""<div>{escape(row['method'])} · {_wins(row)}
-                    <span class="{'verified' if row.get('confirmed') else ''}">{status}</span></div>""")
+                    <span class="{'verified' if row.get('confirmed') else ''}">{status}</span>
+                    {_hit_rows(day,h,code,row['method'],evidence)}</div>""")
             cards.append(f"""<div class="daily-alert"><strong>{_ticker(code,names)}</strong>
                 <small>{h}D &gt;{h+5}%</small>{''.join(methods)}</div>""")
     if not cards:
         return ''
     label = 'Previous Slack signals' if prior else 'Slack signals'
     return f"""<div class="daily-recent"><h3>{label} <time>{day}</time></h3>
-        <div class="daily-alerts">{''.join(cards)}</div></div>"""
+        <div class="daily-alerts">{''.join(cards)}</div>
+        <p class="daily-note">Each gain is measured from the next session’s open to the first qualifying
+        day’s high or the highest sellable price in the window. A forward hit may also appear in the
+        historical record. Keep these counts separate.</p></div>"""
 
 
 def render(root,selected='',today=None):
@@ -186,13 +315,13 @@ def render(root,selected='',today=None):
     panels = {h:_panel(state,current,h,receipts) for h in HORIZONS}
     html.append('<div class="daily-grid">'+''.join(_horizon(h,panels[h],names) for h in HORIZONS)+'</div>')
     if any(p['signals'] for p in panels.values()):
-        html.append(_signals(current,panels,False,names))
+        html.append(_signals(current,panels,False,names,root,receipts,today))
     elif not selected:
         # Bound the historical search. Older closes remain available in the selector.
         for day in days[1:31]:
             prior = {h:_panel(state,day,h,receipts) for h in HORIZONS}
             if any(p['signals'] for p in prior.values()):
-                html.append(_signals(day,prior,True,names))
+                html.append(_signals(day,prior,True,names,root,receipts,today))
                 break
     html.append("""<p class="daily-note">Shanghai close · Qualified by ticker and method over 365 days.
                 Slack signals count distinct tickers per target. Only receipts confirm delivery.</p>""")
