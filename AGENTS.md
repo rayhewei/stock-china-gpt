@@ -29,3 +29,15 @@ scheduled monitoring, validation reports and Slack.
   then the responsible horizon director to record a lesson, a follow-up
   test and a rejection criterion. Bring that evidence into later research.
   Pending calls and days without qualifying signals are not failures.
+
+## Git version control
+
+Use Git for V1 changes. Check the working tree first, preserve unrelated work,
+review the diff and run relevant checks. Stage only the files for the task and
+commit each completed change with a descriptive message.
+
+Keep the monitor, workflows, tests and local board in the main repository.
+Use the hosted dashboard's own Git repository for its source and migrations.
+When a change spans both repositories, record both commit IDs together so the
+matching versions can be recovered. Keep credentials, the shared StockData
+directory, generated reports and private research state out of Git.
